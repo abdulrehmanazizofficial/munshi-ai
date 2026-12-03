@@ -1,83 +1,105 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-let adminApp: any = null;
-let initAttempted = false;
-let initError: string | undefined;
+interface ServiceAccountConfig {
+  client_email: string;
+  private_key: string;
+  project_id?: string;
+}
 
-async function getAdminApp(): Promise<any> {
-  if (adminApp) return adminApp;
-  if (initAttempted) return null;
-  initAttempted = true;
+let cachedServiceAccount: ServiceAccountConfig | null = null;
+let serviceAccountError: string | null = null;
+
+function loadServiceAccount(): ServiceAccountConfig | null {
+  if (cachedServiceAccount) return cachedServiceAccount;
+  if (serviceAccountError) return null;
 
   try {
-    const { initializeApp, getApps, cert, applicationDefault } = await import('firebase-admin/app');
-    if (getApps().length > 0) {
-      adminApp = getApps()[0];
-      return adminApp;
-    }
-
-    const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT;
+    const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
     const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
 
-    if (rawServiceAccount) {
-      const parsed = rawServiceAccount.trim().startsWith('{')
-        ? JSON.parse(rawServiceAccount)
-        : JSON.parse(fs.readFileSync(path.resolve(rawServiceAccount), 'utf8'));
-      if (parsed.private_key && typeof parsed.private_key === 'string') {
-        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-      }
-      adminApp = initializeApp({
-        credential: cert(parsed),
-        projectId: parsed.project_id || 'munshi-ai-devfest-343ba'
-      });
-      return adminApp;
+    let parsed: any = null;
+
+    if (raw) {
+      parsed = raw.trim().startsWith('{')
+        ? JSON.parse(raw)
+        : JSON.parse(fs.readFileSync(path.resolve(raw), 'utf8'));
+    } else if (gacPath && fs.existsSync(gacPath)) {
+      parsed = JSON.parse(fs.readFileSync(path.resolve(gacPath), 'utf8'));
     }
 
-    if (gacPath && fs.existsSync(gacPath)) {
-      const resolvedPath = path.resolve(gacPath);
-      const parsed = JSON.parse(fs.readFileSync(resolvedPath, 'utf8'));
-      adminApp = initializeApp({
-        credential: parsed.private_key && parsed.client_email ? cert(parsed) : applicationDefault(),
-        projectId: parsed.project_id || 'munshi-ai-devfest-343ba'
-      });
-      return adminApp;
+    if (!parsed || !parsed.client_email || !parsed.private_key) {
+      serviceAccountError =
+        'Firebase service account not configured. Set FIREBASE_SERVICE_ACCOUNT or GOOGLE_APPLICATION_CREDENTIALS.';
+      return null;
     }
 
-    initError =
-      'Firebase Admin SDK service account not configured (set FIREBASE_SERVICE_ACCOUNT or GOOGLE_APPLICATION_CREDENTIALS).';
-    return null;
+    if (typeof parsed.private_key === 'string') {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    }
+
+    cachedServiceAccount = {
+      client_email: parsed.client_email,
+      private_key: parsed.private_key,
+      project_id: parsed.project_id || 'munshi-ai-devfest-343ba'
+    };
+    return cachedServiceAccount;
   } catch (err: any) {
-    initError = err?.message || 'Failed to initialize Firebase Admin SDK';
+    serviceAccountError = err?.message || 'Failed to parse Firebase service account credentials';
     return null;
   }
 }
 
+/**
+ * Mints an RFC-compliant Firebase Custom Token signed with the service account private key (RS256).
+ * Native Node.js crypto implementation - zero external dependencies, 100% serverless safe.
+ */
 export async function mintFirebaseCustomToken(verifiedStoreId: string): Promise<{
   configured: boolean;
   token?: string;
   error?: string;
 }> {
-  const app = await getAdminApp();
-  if (!app) {
+  const sa = loadServiceAccount();
+  if (!sa) {
     return {
       configured: false,
-      error: initError || 'Firebase Admin SDK is not configured.'
+      error: serviceAccountError || 'Firebase service account credentials not configured.'
     };
   }
 
   try {
-    const { getAuth } = await import('firebase-admin/auth');
-    // Only mint for the backend-verified storeId; attach storeId as custom claim
-    const customToken = await getAuth(app).createCustomToken(verifiedStoreId, {
-      storeId: verifiedStoreId
-    });
-    return { configured: true, token: customToken };
+    const now = Math.floor(Date.now() / 1000);
+    const header = { alg: 'RS256', typ: 'JWT' };
+    const payload = {
+      iss: sa.client_email,
+      sub: sa.client_email,
+      aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+      iat: now,
+      exp: now + 3600,
+      uid: verifiedStoreId,
+      claims: {
+        storeId: verifiedStoreId
+      }
+    };
+
+    const toBase64Url = (obj: any) =>
+      Buffer.from(JSON.stringify(obj)).toString('base64url');
+
+    const unsigned = `${toBase64Url(header)}.${toBase64Url(payload)}`;
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(unsigned);
+    const signature = signer.sign(sa.private_key, 'base64url');
+    const token = `${unsigned}.${signature}`;
+
+    return {
+      configured: true,
+      token
+    };
   } catch (err: any) {
     return {
       configured: true,
-      error: err?.message || 'Failed to mint Firebase custom token'
+      error: err?.message || 'Failed to sign Firebase custom token'
     };
   }
 }
-
