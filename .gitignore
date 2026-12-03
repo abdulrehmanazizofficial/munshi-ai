@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Production build
+dist/
+
+# Local databases & persistent state
+data/
+data/*.json
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Firebase Admin Service Account Keys
+firebase-key.json
+*-firebase-adminsdk-*.json
+serviceAccountKey*.json
+
+# OS & Logs
+*.log
+.DS_Store
+Thumbs.db

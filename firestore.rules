@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for strict multi-tenant store isolation
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isStoreOwner(storeId) {
+      return isAuthenticated() && (
+        request.auth.uid == storeId ||
+        request.auth.token.storeId == storeId
+      );
+    }
+
+    function hasValidStoreId(storeId) {
+      return request.resource.data.storeId == storeId;
+    }
+
+    // Top-level stores metadata document: strict owner-only access
+    match /stores/{storeId} {
+      allow read: if isStoreOwner(storeId);
+      allow create: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+      allow update: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+      allow delete: if false;
+
+      // Products subcollection: isolated per store
+      match /products/{productId} {
+        allow read: if isStoreOwner(storeId);
+        allow create, update: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+        allow delete: if isStoreOwner(storeId);
+      }
+
+      // Customers subcollection: isolated per store
+      match /customers/{customerId} {
+        allow read: if isStoreOwner(storeId);
+        allow create, update: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+        allow delete: if isStoreOwner(storeId);
+      }
+
+      // Transactions subcollection (sales & payments): isolated per store, immutable audit log
+      match /transactions/{transactionId} {
+        allow read: if isStoreOwner(storeId);
+        allow create: if isStoreOwner(storeId)
+                         && hasValidStoreId(storeId)
+                         && request.resource.data.totalAmount is number
+                         && request.resource.data.totalAmount >= 0;
+        allow update, delete: if false;
+      }
+
+      // Suppliers subcollection: isolated per store
+      match /suppliers/{supplierId} {
+        allow read: if isStoreOwner(storeId);
+        allow create, update: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+        allow delete: if isStoreOwner(storeId);
+      }
+
+      // Inventory Movements subcollection: isolated per store, immutable audit log
+      match /inventoryMovements/{movementId} {
+        allow read: if isStoreOwner(storeId);
+        allow create: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+        allow update, delete: if false;
+      }
+
+      // Activity subcollection: isolated per store
+      match /activity/{activityId} {
+        allow read: if isStoreOwner(storeId);
+        allow create, update: if isStoreOwner(storeId) && hasValidStoreId(storeId);
+        allow delete: if false;
+      }
+
+      // Khata ledger subcollection: isolated per store, immutable ledger
+      match /khata/{khataId} {
+        allow read: if isStoreOwner(storeId);
+        allow create: if isStoreOwner(storeId)
+                         && hasValidStoreId(storeId)
+                         && request.resource.data.amount is number
+                         && request.resource.data.amount >= 0;
+        allow update, delete: if false;
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
