@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:api": "esbuild server/munshiApiHandler.ts --bundle --platform=node --target=node18 --format=esm --outfile=api/index.js --external:firebase-admin --external:@google/genai",
+    "build:api": "esbuild server/munshiApiHandler.ts --bundle --platform=node --target=node18 --format=esm --banner:js=\"import { createRequire as __createRequire } from 'module'; const require = __createRequire(import.meta.url);\" --outfile=api/index.js --external:firebase-admin",
     "preview": "vite preview"
   },
   "dependencies": {
