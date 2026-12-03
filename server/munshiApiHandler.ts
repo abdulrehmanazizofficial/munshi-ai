@@ -199,10 +199,191 @@ export function attachMunshiMiddleware(
     if (!auth) return;
     try {
       const body = await readJsonBody<{ toolName: string; args: Record<string, any> }>(req);
-      const result = await runBusinessTool(body.toolName, body.args || {}, auth.storeId);
+      const result = await runBusinessTool(auth.storeId, body.toolName, body.args || {});
       sendJson(res, 200, { ok: true, storeId: auth.storeId, result });
     } catch (err: any) {
       sendJson(res, 400, { ok: false, error: err?.message || 'Tool execution failed' });
+    }
+  });
+
+  // Munshi Urdu AI interpretation endpoint
+  middlewares.use('/api/munshi-interpret', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const effectiveKey = apiKey || process.env.GEMINI_API_KEY;
+    if (!effectiveKey) {
+      sendJson(res, 500, { ok: false, error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    try {
+      const body = await readJsonBody<InterpretRequestBody>(req);
+      if (!body.rawText || typeof body.rawText !== 'string') {
+        sendJson(res, 400, { ok: false, error: 'Missing rawText' });
+        return;
+      }
+
+      const storeState = await getPublicState(auth.storeId);
+      const invTool = await runBusinessTool(auth.storeId, 'get_inventory', {});
+      const toolCalls: ToolCallTrace[] = [invTool.trace];
+
+      const ai = new GoogleGenAI({ apiKey: effectiveKey });
+
+      const systemInstruction = `You are Munshi.ai, an Urdu-native AI assistant for a Pakistani kiryana store.
+Classify the shopkeeper's Urdu, Roman Urdu, or English command into one of these exact intents:
+- "RESTOCK": Adding or ordering stock/inventory (e.g. "5 kg atta add karo", "5 kilo atta stock mein daal do", "پانچ کلو آٹا اسٹاک میں شامل کر دو", "وہ جو سفید آٹے کا پیکٹ ہے اس کے پانچ پیکٹس اور منگوا دو", "2 packet milk add karo"). NEVER classify restock as a sale.
+- "SALE": Cash sale to a customer (e.g. "Ahmed ko 1 litre oil cash mein de do").
+- "CREDIT_SALE": Udhaar/credit sale to a customer (e.g. "Ahmed ko 2 kilo cheeni udhaar de do").
+- "CUSTOMER_PAYMENT": Customer paying back udhaar (e.g. "Ahmed ne 500 rupay diye", "wasool huay"). NEVER classify payment as CREDIT_SALE.
+- "INVENTORY_QUERY": Checking stock level (e.g. "Kitna atta stock mein baqi hai?").
+- "CUSTOMER_LEDGER_QUERY": Checking customer udhaar balance (e.g. "Ahmed ka khata dikhao").
+- "SALES_QUERY": Checking today's total sales (e.g. "Aaj ki total sale batao", "Aaj kitni sale hui?").
+- "UNKNOWN": Anything else.
+
+Rules:
+- Match productId ONLY from availableProducts when confident; also put the raw product name in productQuery. If the requested product is NOT in availableProducts, leave productId empty and put the requested name in productQuery. NEVER substitute Cheeni or another product!
+- Match customerId ONLY from availableCustomers when confident; also put raw customer name in customerQuery.
+- NEVER invent prices or quantities. Extract the exact numeric quantity and unit spoken by the user (e.g. quantity: 5, unit: "kg" or "packet").`;
+
+      const prompt = JSON.stringify({
+        command: body.rawText,
+        availableProducts: storeState.products.map(p => ({
+          id: p.id,
+          nameRoman: p.nameRoman,
+          nameUr: p.nameUr,
+          aliases: p.aliases || [],
+          unit: p.unit,
+          packageSize: p.packageSize,
+          packageUnit: p.packageUnit
+        })),
+        availableCustomers: storeState.customers.map(c => ({
+          id: c.id,
+          nameRoman: c.nameRoman,
+          nameUr: c.nameUr
+        }))
+      });
+
+      const candidateModels = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-4-hydrogen'];
+      let interaction: any = null;
+      let modelUsed = candidateModels[0];
+      let lastErr: any = null;
+
+      for (const candidate of candidateModels) {
+        try {
+          const timeoutPromise = new Promise<never>((_, reject) =>
+            setTimeout(() => reject(Object.assign(new Error(`Timeout after 8000ms on ${candidate}`), { status: 504 })), 8000)
+          );
+          interaction = await Promise.race([
+            ai.interactions.create({
+              model: candidate,
+              system_instruction: systemInstruction,
+              input: prompt,
+              store: false,
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    intent: {
+                      type: 'string',
+                      enum: [
+                        'SALE',
+                        'CREDIT_SALE',
+                        'RESTOCK',
+                        'CUSTOMER_PAYMENT',
+                        'INVENTORY_QUERY',
+                        'CUSTOMER_LEDGER_QUERY',
+                        'SALES_QUERY',
+                        'UNKNOWN'
+                      ]
+                    },
+                    customerId: { type: 'string' },
+                    customerQuery: { type: 'string' },
+                    paymentType: { type: 'string', enum: ['CASH', 'UDHAAR'] },
+                    paymentAmount: { type: 'number' },
+                    items: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          productId: { type: 'string' },
+                          productQuery: { type: 'string' },
+                          quantity: { type: 'number' },
+                          unit: { type: 'string' }
+                        }
+                      }
+                    }
+                  },
+                  required: ['intent', 'items']
+                }
+              }
+            }),
+            timeoutPromise
+          ]);
+          modelUsed = candidate;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const status = Number(err?.status || err?.code || 0);
+          const msg = String(err?.message || '');
+          const isRetryableQuotaOrSpike =
+            status === 429 ||
+            status === 503 ||
+            status === 504 ||
+            status === 404 ||
+            /\b(429|503|504|404|rate limit|high demand|not found|timeout)\b/i.test(msg);
+          if (!isRetryableQuotaOrSpike) {
+            throw err;
+          }
+        }
+      }
+
+      if (!interaction) {
+        const errStatus = Number(lastErr?.status || 0);
+        const msg = String(lastErr?.message || 'Failed to interpret command via Gemini API');
+        const httpStatus =
+          errStatus === 429 || /\b429\b|rate limit/i.test(msg)
+            ? 429
+            : errStatus === 503 || /\b503\b|high demand/i.test(msg)
+            ? 503
+            : 502;
+        sendJson(res, httpStatus, {
+          ok: false,
+          error: msg
+        });
+        return;
+      }
+
+      const text = interaction.output_text || '{}';
+      const parsed = JSON.parse(text);
+
+      if (parsed.intent === 'SALES_QUERY') {
+        const salesTool = await runBusinessTool(auth.storeId, 'get_daily_sales', {});
+        toolCalls.push(salesTool.trace);
+      } else if (parsed.intent === 'CUSTOMER_LEDGER_QUERY' && parsed.customerId) {
+        const ledgerTool = await runBusinessTool(auth.storeId, 'get_customer_ledger', {
+          customerId: parsed.customerId
+        });
+        toolCalls.push(ledgerTool.trace);
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        modelUsed,
+        toolCalls,
+        data: parsed
+      });
+    } catch (err: any) {
+      const errStatus = Number(err?.status || 0);
+      const msg = String(err?.message || 'Failed to interpret command via Gemini API');
+      const httpStatus = errStatus === 429 ? 429 : errStatus === 503 ? 503 : 502;
+      sendJson(res, httpStatus, {
+        ok: false,
+        error: msg
+      });
     }
   });
 
