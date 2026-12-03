@@ -1,18 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { initializeApp, getApps, cert, applicationDefault, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 
-let adminApp: App | null = null;
+let adminApp: any = null;
 let initAttempted = false;
 let initError: string | undefined;
 
-function getAdminApp(): App | null {
+async function getAdminApp(): Promise<any> {
   if (adminApp) return adminApp;
   if (initAttempted) return null;
   initAttempted = true;
 
   try {
+    const { initializeApp, getApps, cert, applicationDefault } = await import('firebase-admin/app');
     if (getApps().length > 0) {
       adminApp = getApps()[0];
       return adminApp;
@@ -59,7 +58,7 @@ export async function mintFirebaseCustomToken(verifiedStoreId: string): Promise<
   token?: string;
   error?: string;
 }> {
-  const app = getAdminApp();
+  const app = await getAdminApp();
   if (!app) {
     return {
       configured: false,
@@ -68,6 +67,7 @@ export async function mintFirebaseCustomToken(verifiedStoreId: string): Promise<
   }
 
   try {
+    const { getAuth } = await import('firebase-admin/auth');
     // Only mint for the backend-verified storeId; attach storeId as custom claim
     const customToken = await getAuth(app).createCustomToken(verifiedStoreId, {
       storeId: verifiedStoreId
@@ -80,3 +80,4 @@ export async function mintFirebaseCustomToken(verifiedStoreId: string): Promise<
     };
   }
 }
+

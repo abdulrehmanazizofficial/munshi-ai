@@ -239,35 +239,67 @@ export async function handleMunshiApiRequest(
   res: ServerResponse,
   apiKey: string | undefined = process.env.GEMINI_API_KEY
 ): Promise<void> {
-  const routes: Array<{ prefix: string; handler: MiddlewareHandler }> = [];
-  attachMunshiMiddleware(
-    {
-      use: (routePath: string, handler: MiddlewareHandler) => {
-        routes.push({ prefix: routePath, handler });
-      }
-    },
-    apiKey
-  );
+  try {
+    const rawUrl =
+      (req.headers['x-matched-path'] as string) ||
+      (req.headers['x-vercel-matched-path'] as string) ||
+      req.url ||
+      '/';
+    const pathname = rawUrl.split('?')[0];
 
-  const rawUrl = req.url || '/';
-  const pathname = rawUrl.split('?')[0];
-
-  const sortedRoutes = [...routes].sort((a, b) => b.prefix.length - a.prefix.length);
-
-  for (const route of sortedRoutes) {
-    if (pathname === route.prefix || pathname.startsWith(route.prefix + '/')) {
-      let calledNext = false;
-      await route.handler(req, res, () => {
-        calledNext = true;
+    // Root /api health and readiness
+    if (pathname === '/api' || pathname === '/api/') {
+      sendJson(res, 200, {
+        ok: true,
+        service: 'munshi-ai-api',
+        geminiConfigured: Boolean(apiKey || process.env.GEMINI_API_KEY),
+        firebaseConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT || process.env.GOOGLE_APPLICATION_CREDENTIALS),
+        timestamp: new Date().toISOString()
       });
-      if (!calledNext) return;
+      return;
     }
-  }
 
-  if (!res.writableEnded) {
-    sendJson(res, 404, { ok: false, error: `API route not found: ${pathname}` });
+    const routes: Array<{ prefix: string; handler: MiddlewareHandler }> = [];
+    attachMunshiMiddleware(
+      {
+        use: (routePath: string, handler: MiddlewareHandler) => {
+          routes.push({ prefix: routePath, handler });
+        }
+      },
+      apiKey
+    );
+
+    const sortedRoutes = [...routes].sort((a, b) => b.prefix.length - a.prefix.length);
+
+    for (const route of sortedRoutes) {
+      if (
+        pathname === route.prefix ||
+        pathname.startsWith(route.prefix + '/') ||
+        pathname.startsWith(route.prefix + '?')
+      ) {
+        let calledNext = false;
+        await route.handler(req, res, () => {
+          calledNext = true;
+        });
+        if (!calledNext) return;
+      }
+    }
+
+    if (!res.writableEnded) {
+      sendJson(res, 404, { ok: false, error: `API route not found: ${pathname}` });
+    }
+  } catch (err: any) {
+    console.error('Munshi API Server Error:', err);
+    if (!res.writableEnded) {
+      sendJson(res, 500, {
+        ok: false,
+        error: err?.message || 'Internal Server Error',
+        stack: err?.stack
+      });
+    }
   }
 }
 
 export default handleMunshiApiRequest;
+
 
