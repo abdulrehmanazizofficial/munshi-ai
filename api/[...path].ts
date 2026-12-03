@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleMunshiApiRequest } from '../server/munshiApiPlugin';
+import { handleMunshiApiRequest } from '../server/munshiApiHandler';
 
 function resolveOriginalUrl(req: IncomingMessage & { query?: Record<string, any> }): string {
   const matchedPath = (req.headers['x-matched-path'] ||
@@ -27,6 +27,21 @@ export default async function handler(
   req: IncomingMessage & { query?: Record<string, any>; body?: any },
   res: ServerResponse
 ): Promise<void> {
-  req.url = resolveOriginalUrl(req);
-  await handleMunshiApiRequest(req, res);
+  try {
+    req.url = resolveOriginalUrl(req);
+    await handleMunshiApiRequest(req, res);
+  } catch (err: any) {
+    console.error('[Vercel Serverless Handler Error]:', err);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error: err?.message || String(err),
+          stack: err?.stack || null
+        })
+      );
+    }
+  }
 }

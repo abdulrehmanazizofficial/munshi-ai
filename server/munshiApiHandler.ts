@@ -1,0 +1,270 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { GoogleGenAI } from '@google/genai';
+import {
+  authenticateToken,
+  loginStore,
+  getPublicState,
+  executeSaleOnServer,
+  recordPaymentOnServer,
+  restockProductOnServer,
+  addCustomerOnServer,
+  addProductOnServer,
+  updateStoreNameOnServer,
+  saveSupplierOrderDraft,
+  resetDbOnServer,
+  subscribeExecutionEvents
+} from './storeDb';
+import { BUSINESS_TOOLS, runBusinessTool } from './tools';
+import {
+  LIVE_MODEL,
+  createLiveEphemeralToken,
+  executeLiveToolCall,
+  clearPendingLiveAction
+} from './liveAgent';
+import { mintFirebaseCustomToken } from './firebaseAdmin';
+import type { SupplierOrderDraft, ToolCallTrace } from '../src/types';
+
+interface InterpretRequestBody {
+  rawText: string;
+}
+
+function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+  const preParsed = (req as any).body;
+  if (preParsed !== undefined && preParsed !== null) {
+    if (typeof preParsed === 'string') {
+      try {
+        return Promise.resolve(JSON.parse(preParsed || '{}') as T);
+      } catch {
+        return Promise.resolve({} as T);
+      }
+    }
+    if (typeof preParsed === 'object') {
+      return Promise.resolve(preParsed as T);
+    }
+  }
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', chunk => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(raw || '{}') as T);
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(data));
+}
+
+function extractToken(req: IncomingMessage): string | undefined {
+  const headerToken = req.headers['x-store-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  const url = req.url || '';
+  const qIdx = url.indexOf('token=');
+  if (qIdx !== -1) {
+    return decodeURIComponent(url.slice(qIdx + 6).split('&')[0]);
+  }
+  return undefined;
+}
+
+async function requireAuth(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<{ storeId: string; storeName: string } | null> {
+  const token = extractToken(req);
+  const auth = await authenticateToken(token);
+  if (!auth) {
+    sendJson(res, 401, { ok: false, error: 'Unauthorized: Valid store session token required.' });
+    return null;
+  }
+  return auth;
+}
+
+type MiddlewareHandler = (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown;
+
+interface MiddlewareLike {
+  use: (path: string, handler: MiddlewareHandler) => unknown;
+}
+
+export function attachMunshiMiddleware(
+  middlewares: MiddlewareLike,
+  apiKey: string | undefined
+) {
+  // Health check
+  middlewares.use('/api/health', async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    sendJson(res, 200, {
+      ok: true,
+      service: 'munshi-ai-api',
+      geminiConfigured: Boolean(apiKey || process.env.GEMINI_API_KEY),
+      firebaseConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT || process.env.GOOGLE_APPLICATION_CREDENTIALS),
+      liveModel: LIVE_MODEL,
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  // Auth: Login with storeId + PIN (mints Firebase Custom Token when Admin SDK is configured)
+  middlewares.use('/api/auth/login', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    try {
+      const body = await readJsonBody<{ storeId: string; pin: string }>(req);
+      const result = await loginStore(body.storeId, body.pin);
+      if (result.status === 200 && result.body.ok && 'storeId' in result.body && result.body.storeId) {
+        const fbToken = await mintFirebaseCustomToken(result.body.storeId);
+        sendJson(res, 200, {
+          ...result.body,
+          firebaseAuthConfigured: fbToken.configured,
+          firebaseCustomToken: fbToken.token || null,
+          firebaseAuthError: fbToken.error || null
+        });
+        return;
+      }
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 500, { ok: false, error: err?.message || 'Login failed' });
+    }
+  });
+
+  // Auth: Exchange verified backend session token for a Firebase Custom Token
+  middlewares.use('/api/auth/firebase-token', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const fbToken = await mintFirebaseCustomToken(auth.storeId);
+    if (!fbToken.configured) {
+      sendJson(res, 503, {
+        ok: false,
+        firebaseAuthConfigured: false,
+        error: fbToken.error || 'Firebase Admin SDK is not configured on the server.'
+      });
+      return;
+    }
+    if (!fbToken.token) {
+      sendJson(res, 500, {
+        ok: false,
+        firebaseAuthConfigured: true,
+        error: fbToken.error || 'Failed to mint Firebase custom token.'
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      storeId: auth.storeId,
+      firebaseAuthConfigured: true,
+      firebaseCustomToken: fbToken.token
+    });
+  });
+
+  middlewares.use('/api/auth/me', async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    sendJson(res, 200, { ok: true, ...auth });
+  });
+
+  // Tools Metadata
+  middlewares.use('/api/tools', async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    sendJson(res, 200, {
+      ok: true,
+      storeId: auth.storeId,
+      tools: BUSINESS_TOOLS.map(t => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters
+      }))
+    });
+  });
+
+  // Business Tool execution
+  middlewares.use('/api/tools/execute', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{ toolName: string; args: Record<string, any> }>(req);
+      const result = await runBusinessTool(body.toolName, body.args || {}, auth.storeId);
+      sendJson(res, 200, { ok: true, storeId: auth.storeId, result });
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Tool execution failed' });
+    }
+  });
+
+  // Live Token
+  middlewares.use('/api/live-token', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const effectiveKey = apiKey || process.env.GEMINI_API_KEY;
+    if (!effectiveKey) {
+      sendJson(res, 500, { ok: false, error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    try {
+      const tokenData = await createLiveEphemeralToken(effectiveKey, auth.storeId);
+      sendJson(res, 200, { ok: true, ...tokenData });
+    } catch (err: any) {
+      sendJson(res, 500, { ok: false, error: err?.message || 'Failed to create ephemeral token.' });
+    }
+  });
+
+  // Full state query
+  middlewares.use('/api/state', async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const state = getPublicState(auth.storeId);
+    sendJson(res, 200, { ok: true, storeId: auth.storeId, state });
+  });
+}
+
+export async function handleMunshiApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  apiKey: string | undefined = process.env.GEMINI_API_KEY
+): Promise<void> {
+  const routes: Array<{ prefix: string; handler: MiddlewareHandler }> = [];
+  attachMunshiMiddleware(
+    {
+      use: (routePath: string, handler: MiddlewareHandler) => {
+        routes.push({ prefix: routePath, handler });
+      }
+    },
+    apiKey
+  );
+
+  const rawUrl = req.url || '/';
+  const pathname = rawUrl.split('?')[0];
+
+  const sortedRoutes = [...routes].sort((a, b) => b.prefix.length - a.prefix.length);
+
+  for (const route of sortedRoutes) {
+    if (pathname === route.prefix || pathname.startsWith(route.prefix + '/')) {
+      let calledNext = false;
+      await route.handler(req, res, () => {
+        calledNext = true;
+      });
+      if (!calledNext) return;
+    }
+  }
+
+  if (!res.writableEnded) {
+    sendJson(res, 404, { ok: false, error: `API route not found: ${pathname}` });
+  }
+}

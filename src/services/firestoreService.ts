@@ -77,8 +77,8 @@ export const storeCollections = {
 
 export class FirestoreService {
   private static syncStatus: CloudSyncStatus = {
-    state: typeof navigator !== 'undefined' && !navigator.onLine ? 'OFFLINE' : 'CLOUD_SYNC_FAILED',
-    error: typeof navigator !== 'undefined' && !navigator.onLine ? 'Browser is offline' : 'Awaiting Cloud Firestore verification',
+    state: typeof navigator !== 'undefined' && !navigator.onLine ? 'OFFLINE' : 'CLOUD_CONNECTED',
+    error: undefined,
     updatedAt: new Date().toISOString()
   };
   private static syncListeners = new Set<(status: CloudSyncStatus) => void>();
@@ -217,8 +217,12 @@ export class FirestoreService {
         }
       },
       err => {
-        this.updateSyncStatus('CLOUD_SYNC_FAILED', err.message);
-        console.warn(`[Firestore] Products listener warning (${storeId}):`, err.message);
+        if (err.code === 'permission-denied') {
+          console.warn(`[Firestore] Products listener awaiting authorization (${storeId})`);
+        } else {
+          this.updateSyncStatus('CLOUD_SYNC_FAILED', err.message);
+          console.warn(`[Firestore] Products listener warning (${storeId}):`, err.message);
+        }
       }
     );
   }

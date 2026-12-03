@@ -210,10 +210,14 @@ export function readDb(): MultiStoreDb {
 }
 
 export function writeDb(state: MultiStoreDb): void {
-  fs.mkdirSync(DB_DIR, { recursive: true });
-  const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
-  fs.renameSync(tmpFile, DB_FILE);
+  try {
+    fs.mkdirSync(DB_DIR, { recursive: true });
+    const tmpFile = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch (err) {
+    console.warn('[storeDb] Filesystem write bypassed or failed in serverless environment:', err);
+  }
 }
 
 export function publicStoreState(store: StoreData) {

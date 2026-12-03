@@ -25,6 +25,9 @@ function getAdminApp(): App | null {
       const parsed = rawServiceAccount.trim().startsWith('{')
         ? JSON.parse(rawServiceAccount)
         : JSON.parse(fs.readFileSync(path.resolve(rawServiceAccount), 'utf8'));
+      if (parsed.private_key && typeof parsed.private_key === 'string') {
+        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+      }
       adminApp = initializeApp({
         credential: cert(parsed),
         projectId: parsed.project_id || 'munshi-ai-devfest-343ba'
