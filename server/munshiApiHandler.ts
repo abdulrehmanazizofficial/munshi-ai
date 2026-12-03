@@ -268,3 +268,6 @@ export async function handleMunshiApiRequest(
     sendJson(res, 404, { ok: false, error: `API route not found: ${pathname}` });
   }
 }
+
+export default handleMunshiApiRequest;
+

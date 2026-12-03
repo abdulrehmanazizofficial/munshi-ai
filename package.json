@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && esbuild api/index.ts --bundle --platform=node --target=node18 --format=esm --outfile=api/index.js --external:firebase-admin --external:@google/genai",
+    "build": "tsc && vite build",
+    "build:api": "esbuild server/munshiApiHandler.ts --bundle --platform=node --target=node18 --format=esm --outfile=api/index.js --external:firebase-admin --external:@google/genai",
     "preview": "vite preview"
   },
   "dependencies": {
