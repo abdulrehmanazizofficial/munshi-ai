@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getFirestore, Firestore, connectFirestoreEmulator } from 'firebase/firestore';
-import { getAuth, signInWithCustomToken, type Auth, type UserCredential } from 'firebase/auth';
+import { getAuth, signInWithCustomToken, onAuthStateChanged, type Auth, type UserCredential } from 'firebase/auth';
 
 export const firebaseConfig = {
   apiKey: "AIzaSyBx7HguzUM-ryMsjinbk13aJQ4srwsM6Ko",
@@ -38,4 +38,4 @@ if (emulatorHost) {
   }
 }
 
-export { app };
+export { app, onAuthStateChanged };

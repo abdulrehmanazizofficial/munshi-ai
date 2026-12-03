@@ -37,7 +37,7 @@ import {
 import { BusinessService } from './services/businessService';
 import { AiMunshiService } from './services/aiMunshiService';
 import { FirestoreService, isLowStockProduct, CloudSyncStatus } from './services/firestoreService';
-import { signInWithStoreCustomToken } from './services/firebase';
+import { signInWithStoreCustomToken, onAuthStateChanged, auth } from './services/firebase';
 import { useVoiceRecorder } from './hooks/useVoiceRecorder';
 import { useLiveMunshi } from './hooks/useLiveMunshi';
 
@@ -77,6 +77,15 @@ export const App: React.FC = () => {
     return BASELINE_TODAY_SALES + additionalToday;
   };
 
+  const [firebaseAuthed, setFirebaseAuthed] = useState<boolean>(() => Boolean(auth.currentUser));
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    return onAuthStateChanged(auth, user => {
+      setFirebaseAuthed(Boolean(user));
+    });
+  }, []);
+
   // Hydrate from server-side persistent database on mount
   useEffect(() => {
     let cancelled = false;
@@ -90,6 +99,11 @@ export const App: React.FC = () => {
       .then(payload => {
         if (!cancelled && payload?.ok && payload.firebaseCustomToken) {
           return signInWithStoreCustomToken(payload.firebaseCustomToken);
+        }
+      })
+      .then(userCred => {
+        if (!cancelled && userCred?.user) {
+          setFirebaseAuthed(true);
         }
       })
       .catch(() => {
@@ -172,7 +186,7 @@ export const App: React.FC = () => {
       unsubKhata();
       unsubActivity();
     };
-  }, [activeStoreId, storeName]);
+  }, [activeStoreId, storeName, firebaseAuthed]);
 
   // Merge incoming execution events and resolve prior pending/running steps on terminal completion/failure
   const mergeExecutionEvents = (prev: ExecutionEvent[], incoming: ExecutionEvent[]): ExecutionEvent[] => {
