@@ -1,6 +1,5 @@
 import type { Plugin, ViteDevServer, PreviewServer } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { loadEnv } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import {
   authenticateToken,
@@ -728,8 +727,16 @@ export async function handleMunshiApiRequest(
 export function munshiApiPlugin(): Plugin {
   return {
     name: 'munshi-api-middleware',
-    configureServer(server) {
-      const env = loadEnv(server.config.mode, server.config.root, '');
+    async configureServer(server) {
+      let env: Record<string, string> = process.env as Record<string, string>;
+      try {
+        const vite = await import('vite');
+        if (vite.loadEnv) {
+          env = { ...env, ...vite.loadEnv(server.config.mode, server.config.root, '') };
+        }
+      } catch {
+        // use process.env
+      }
       if (env.GOOGLE_APPLICATION_CREDENTIALS && !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         process.env.GOOGLE_APPLICATION_CREDENTIALS = env.GOOGLE_APPLICATION_CREDENTIALS;
       }
@@ -738,8 +745,16 @@ export function munshiApiPlugin(): Plugin {
       }
       attachMunshiMiddleware(server.middlewares, env.GEMINI_API_KEY);
     },
-    configurePreviewServer(server) {
-      const env = loadEnv(server.config.mode, server.config.root, '');
+    async configurePreviewServer(server) {
+      let env: Record<string, string> = process.env as Record<string, string>;
+      try {
+        const vite = await import('vite');
+        if (vite.loadEnv) {
+          env = { ...env, ...vite.loadEnv(server.config.mode, server.config.root, '') };
+        }
+      } catch {
+        // use process.env
+      }
       if (env.GOOGLE_APPLICATION_CREDENTIALS && !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         process.env.GOOGLE_APPLICATION_CREDENTIALS = env.GOOGLE_APPLICATION_CREDENTIALS;
       }

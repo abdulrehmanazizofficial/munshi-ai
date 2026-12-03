@@ -1,12 +1,12 @@
 # Dependencies
-node_modules/
+/node_modules/
 
 # Production build
-dist/
+/dist/
 
-# Local databases & persistent state
-data/
-data/*.json
+# Local databases & persistent state (root data only, keep src/data)
+/data/
+/data/*.json
 
 # Environment variables & secrets
 .env
