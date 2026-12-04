@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import {
   authenticateToken,
   loginStore,
+  createStore,
   getPublicState,
   executeSaleOnServer,
   recordPaymentOnServer,
@@ -136,6 +137,27 @@ export function attachMunshiMiddleware(
       sendJson(res, result.status, result.body);
     } catch (err: any) {
       sendJson(res, 500, { ok: false, error: err?.message || 'Login failed' });
+    }
+  });
+
+  // Public fast onboarding: creates a tenant-scoped store and a session in one step.
+  middlewares.use('/api/auth/register', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    try {
+      const body = await readJsonBody<{ storeName: string; pin: string }>(req);
+      const result = await createStore(body.storeName || '', body.pin || '');
+      if (result.status === 201 && result.body.ok && 'storeId' in result.body) {
+        const fbToken = await mintFirebaseCustomToken(result.body.storeId);
+        sendJson(res, result.status, {
+          ...result.body,
+          firebaseAuthConfigured: fbToken.configured,
+          firebaseCustomToken: fbToken.token || null
+        });
+        return;
+      }
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 500, { ok: false, error: err?.message || 'Store create nahi ho saka.' });
     }
   });
 

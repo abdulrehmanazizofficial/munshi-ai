@@ -49862,6 +49862,27 @@ async function loginStore(storeId, pin) {
     };
   });
 }
+async function createStore(storeName, pin) {
+  return withLock(async () => {
+    const cleanedName = storeName.trim();
+    if (cleanedName.length < 2 || cleanedName.length > 80) {
+      return { status: 400, body: { ok: false, error: "Store name 2 se 80 characters tak hona chahiye." } };
+    }
+    if (!/^\d{4,8}$/.test(pin)) {
+      return { status: 400, body: { ok: false, error: "PIN 4 se 8 digits ka hona chahiye." } };
+    }
+    const db = readDb();
+    const baseSlug = cleanedName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "new-store";
+    let storeId = `store-${baseSlug}`;
+    let suffix = 2;
+    while (db.stores[storeId]) storeId = `store-${baseSlug}-${suffix++}`;
+    db.stores[storeId] = createStoreSeed(storeId, cleanedName, pin);
+    const token = crypto2.randomBytes(24).toString("hex");
+    db.sessions[token] = { storeId, createdAt: (/* @__PURE__ */ new Date()).toISOString() };
+    writeDb(db);
+    return { status: 201, body: { ok: true, token, storeId, storeName: cleanedName } };
+  });
+}
 async function getPublicState(storeId) {
   return withLock(async () => {
     const db = readDb();
@@ -52780,6 +52801,25 @@ function attachMunshiMiddleware(middlewares, apiKey) {
       sendJson(res, result.status, result.body);
     } catch (err) {
       sendJson(res, 500, { ok: false, error: err?.message || "Login failed" });
+    }
+  });
+  middlewares.use("/api/auth/register", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    try {
+      const body = await readJsonBody(req);
+      const result = await createStore(body.storeName || "", body.pin || "");
+      if (result.status === 201 && result.body.ok && "storeId" in result.body) {
+        const fbToken = await mintFirebaseCustomToken(result.body.storeId);
+        sendJson(res, result.status, {
+          ...result.body,
+          firebaseAuthConfigured: fbToken.configured,
+          firebaseCustomToken: fbToken.token || null
+        });
+        return;
+      }
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err?.message || "Store create nahi ho saka." });
     }
   });
   middlewares.use("/api/auth/firebase-token", async (req, res, next) => {

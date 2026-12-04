@@ -265,6 +265,35 @@ export async function loginStore(storeId: string, pin: string) {
   });
 }
 
+/** Create an isolated store with its own PIN for the fast onboarding flow. */
+export async function createStore(storeName: string, pin: string) {
+  return withLock(async () => {
+    const cleanedName = storeName.trim();
+    if (cleanedName.length < 2 || cleanedName.length > 80) {
+      return { status: 400, body: { ok: false, error: 'Store name 2 se 80 characters tak hona chahiye.' } };
+    }
+    if (!/^\d{4,8}$/.test(pin)) {
+      return { status: 400, body: { ok: false, error: 'PIN 4 se 8 digits ka hona chahiye.' } };
+    }
+
+    const db = readDb();
+    const baseSlug = cleanedName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'new-store';
+    let storeId = `store-${baseSlug}`;
+    let suffix = 2;
+    while (db.stores[storeId]) storeId = `store-${baseSlug}-${suffix++}`;
+
+    db.stores[storeId] = createStoreSeed(storeId, cleanedName, pin);
+    const token = crypto.randomBytes(24).toString('hex');
+    db.sessions[token] = { storeId, createdAt: new Date().toISOString() };
+    writeDb(db);
+    return { status: 201, body: { ok: true, token, storeId, storeName: cleanedName } };
+  });
+}
+
 export async function getPublicState(storeId: string) {
   return withLock(async () => {
     const db = readDb();

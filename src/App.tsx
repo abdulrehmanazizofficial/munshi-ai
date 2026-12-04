@@ -17,6 +17,7 @@ import { AddStockModal } from './components/modals/AddStockModal';
 import { RecordPaymentModal } from './components/modals/RecordPaymentModal';
 import { NotificationsModal } from './components/modals/NotificationsModal';
 import { SmartReorderModal } from './components/modals/SmartReorderModal';
+import { StoreAccess } from './components/StoreAccess';
 
 import {
   INITIAL_PRODUCTS,
@@ -46,7 +47,9 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [language, setLanguage] = useState<'en' | 'ur'>('en');
   const [storeName, setStoreName] = useState('Al-Rehman General Store');
-  const [storeToken] = useState<string>('demo-al-rehman-session');
+  const [storeToken, setStoreToken] = useState<string>('');
+  const [activeStoreId, setActiveStoreId] = useState('store-al-rehman');
+  const [hasStoreSession, setHasStoreSession] = useState(false);
 
   // Business State (hydrated from persistent server DB /api/state)
   const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
@@ -88,6 +91,7 @@ export const App: React.FC = () => {
 
   // Hydrate from server-side persistent database on mount
   useEffect(() => {
+    if (!storeToken) return;
     let cancelled = false;
 
     // Exchange verified backend session token for a Firebase Custom Token when Admin SDK is configured
@@ -134,10 +138,10 @@ export const App: React.FC = () => {
   }, [storeToken]);
 
   // Synchronize with Cloud Firestore in real-time
-  const activeStoreId = 'store-al-rehman';
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>(() => FirestoreService.getSyncStatus());
 
   useEffect(() => {
+    if (!storeToken) return;
     return FirestoreService.subscribeSyncStatus(setCloudSyncStatus);
   }, []);
 
@@ -216,6 +220,7 @@ export const App: React.FC = () => {
 
   // Subscribe to real-time backend execution events via Server-Sent Events (SSE)
   useEffect(() => {
+    if (!storeToken) return;
     const es = new EventSource(`/api/events?token=${encodeURIComponent(storeToken)}`);
     es.onmessage = msg => {
       try {
@@ -1034,6 +1039,19 @@ export const App: React.FC = () => {
       );
     }
   };
+
+  if (!hasStoreSession) {
+    return (
+      <StoreAccess
+        onSession={({ token, storeId, storeName: nextStoreName }) => {
+          setStoreToken(token);
+          setActiveStoreId(storeId);
+          setStoreName(nextStoreName);
+          setHasStoreSession(true);
+        }}
+      />
+    );
+  }
 
   return (
     <div
