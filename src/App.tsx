@@ -42,22 +42,45 @@ import { signInWithStoreCustomToken, onAuthStateChanged, auth } from './services
 import { useVoiceRecorder } from './hooks/useVoiceRecorder';
 import { useLiveMunshi } from './hooks/useLiveMunshi';
 
+interface SavedStoreSession {
+  token: string;
+  storeId: string;
+  storeName: string;
+}
+
+const STORE_SESSION_KEY = 'munshi.store.session.v1';
+
+function loadSavedSession(): SavedStoreSession | null {
+  try {
+    const raw = localStorage.getItem(STORE_SESSION_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<SavedStoreSession>;
+    return typeof value.token === 'string' && typeof value.storeId === 'string' && typeof value.storeName === 'string'
+      ? value as SavedStoreSession
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export const App: React.FC = () => {
+  const [savedSession] = useState<SavedStoreSession | null>(loadSavedSession);
   // Navigation & Language
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [language, setLanguage] = useState<'en' | 'ur'>('en');
-  const [storeName, setStoreName] = useState('Al-Rehman General Store');
-  const [storeToken, setStoreToken] = useState<string>('');
-  const [activeStoreId, setActiveStoreId] = useState('store-al-rehman');
-  const [hasStoreSession, setHasStoreSession] = useState(false);
+  const [storeName, setStoreName] = useState(savedSession?.storeName || 'Al-Rehman General Store');
+  const [storeToken, setStoreToken] = useState<string>(savedSession?.token || '');
+  const [activeStoreId, setActiveStoreId] = useState(savedSession?.storeId || 'store-al-rehman');
+  const [hasStoreSession, setHasStoreSession] = useState(Boolean(savedSession));
 
   // Business State (hydrated from persistent server DB /api/state)
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
-  const [sales, setSales] = useState<Sale[]>(INITIAL_SALES);
-  const [khataEntries, setKhataEntries] = useState<KhataEntry[]>(INITIAL_KHATA_ENTRIES);
-  const [todaySalesAmount, setTodaySalesAmount] = useState<number>(24850);
-  const [totalUdhaarAmount, setTotalUdhaarAmount] = useState<number>(68500);
+  const isDemoSession = !savedSession || savedSession.storeId === 'store-al-rehman';
+  const [products, setProducts] = useState<Product[]>(isDemoSession ? INITIAL_PRODUCTS : []);
+  const [customers, setCustomers] = useState<Customer[]>(isDemoSession ? INITIAL_CUSTOMERS : []);
+  const [sales, setSales] = useState<Sale[]>(isDemoSession ? INITIAL_SALES : []);
+  const [khataEntries, setKhataEntries] = useState<KhataEntry[]>(isDemoSession ? INITIAL_KHATA_ENTRIES : []);
+  const [todaySalesAmount, setTodaySalesAmount] = useState<number>(isDemoSession ? 24850 : 0);
+  const [totalUdhaarAmount, setTotalUdhaarAmount] = useState<number>(isDemoSession ? 68500 : 0);
 
   // Real-time activity events for the active command
   const [activityEvents, setActivityEvents] = useState<ExecutionEvent[]>([]);
@@ -117,7 +140,15 @@ export const App: React.FC = () => {
     fetch('/api/state', {
       headers: { 'x-store-token': storeToken }
     })
-      .then(res => (res.ok ? res.json() : null))
+      .then(res => {
+        if (res.status === 401) {
+          localStorage.removeItem(STORE_SESSION_KEY);
+          setHasStoreSession(false);
+          setStoreToken('');
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then(payload => {
         if (cancelled || !payload?.ok || !payload.state) return;
         const s = payload.state;
@@ -146,8 +177,11 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!storeToken) return;
     // Attempt deterministic store initialization/seeding if empty
-    FirestoreService.initializeStore(activeStoreId, storeName).catch(() => {});
+    if (activeStoreId === 'store-al-rehman') {
+      FirestoreService.initializeStore(activeStoreId, storeName).catch(() => {});
+    }
 
     // Subscribe to Firestore collections
     const unsubProducts = FirestoreService.subscribeProducts(activeStoreId, cloudProducts => {
@@ -190,7 +224,7 @@ export const App: React.FC = () => {
       unsubKhata();
       unsubActivity();
     };
-  }, [activeStoreId, storeName, firebaseAuthed]);
+  }, [activeStoreId, storeName, firebaseAuthed, storeToken]);
 
   // Merge incoming execution events and resolve prior pending/running steps on terminal completion/failure
   const mergeExecutionEvents = (prev: ExecutionEvent[], incoming: ExecutionEvent[]): ExecutionEvent[] => {
@@ -1044,9 +1078,19 @@ export const App: React.FC = () => {
     return (
       <StoreAccess
         onSession={({ token, storeId, storeName: nextStoreName }) => {
+          const session = { token, storeId, storeName: nextStoreName };
+          localStorage.setItem(STORE_SESSION_KEY, JSON.stringify(session));
           setStoreToken(token);
           setActiveStoreId(storeId);
           setStoreName(nextStoreName);
+          if (storeId !== 'store-al-rehman') {
+            setProducts([]);
+            setCustomers([]);
+            setSales([]);
+            setKhataEntries([]);
+            setTodaySalesAmount(0);
+            setTotalUdhaarAmount(0);
+          }
           setHasStoreSession(true);
         }}
       />

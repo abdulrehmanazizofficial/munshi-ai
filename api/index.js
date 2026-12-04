@@ -49755,6 +49755,23 @@ function createStoreSeed(storeId, storeName, pin) {
     processedActionIds: []
   };
 }
+function createEmptyStore(storeId, storeName, pin) {
+  return {
+    storeId,
+    storeName,
+    pinHash: hashPin(pin),
+    products: [],
+    customers: [],
+    sales: [],
+    khataEntries: [],
+    inventoryMovements: [],
+    payments: [],
+    supplierOrders: [],
+    todaySalesAmount: 0,
+    totalUdhaarAmount: 0,
+    processedActionIds: []
+  };
+}
 function createInitialMultiDb() {
   const defaultToken = "demo-al-rehman-session";
   return {
@@ -49876,7 +49893,7 @@ async function createStore(storeName, pin) {
     let storeId = `store-${baseSlug}`;
     let suffix = 2;
     while (db.stores[storeId]) storeId = `store-${baseSlug}-${suffix++}`;
-    db.stores[storeId] = createStoreSeed(storeId, cleanedName, pin);
+    db.stores[storeId] = createEmptyStore(storeId, cleanedName, pin);
     const token = crypto2.randomBytes(24).toString("hex");
     db.sessions[token] = { storeId, createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     writeDb(db);

@@ -146,6 +146,25 @@ function createStoreSeed(storeId: string, storeName: string, pin: string): Store
   };
 }
 
+/** Real user stores start clean; demo fixtures are never copied into their books. */
+function createEmptyStore(storeId: string, storeName: string, pin: string): StoreData {
+  return {
+    storeId,
+    storeName,
+    pinHash: hashPin(pin),
+    products: [],
+    customers: [],
+    sales: [],
+    khataEntries: [],
+    inventoryMovements: [],
+    payments: [],
+    supplierOrders: [],
+    todaySalesAmount: 0,
+    totalUdhaarAmount: 0,
+    processedActionIds: []
+  };
+}
+
 function createInitialMultiDb(): MultiStoreDb {
   const defaultToken = 'demo-al-rehman-session';
   return {
@@ -286,7 +305,7 @@ export async function createStore(storeName: string, pin: string) {
     let suffix = 2;
     while (db.stores[storeId]) storeId = `store-${baseSlug}-${suffix++}`;
 
-    db.stores[storeId] = createStoreSeed(storeId, cleanedName, pin);
+    db.stores[storeId] = createEmptyStore(storeId, cleanedName, pin);
     const token = crypto.randomBytes(24).toString('hex');
     db.sessions[token] = { storeId, createdAt: new Date().toISOString() };
     writeDb(db);
