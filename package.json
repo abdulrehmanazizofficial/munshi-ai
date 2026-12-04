@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "npm run build:api && tsc && vite build",
     "build:api": "esbuild server/munshiApiHandler.ts --bundle --platform=node --target=node18 --format=esm --banner:js=\"import { createRequire as __createRequire } from 'module'; const require = __createRequire(import.meta.url);\" --outfile=api/index.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:commands": "node tests/commandSuite.mjs",
+    "test:business": "node tests/firestoreSuite.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

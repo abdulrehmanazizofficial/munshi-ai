@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import type { LiveServerMessage } from '@google/genai';
 import type { InterpretedAction, ToolCallTrace } from '../types';
 import { LiveMicStreamer, LivePcmPlayer, readAnalyserWaveform } from '../services/liveAudio';
 import { devanagariToRomanUrdu } from '../utils/urduTransliterate';
@@ -378,6 +378,9 @@ export function useLiveMunshi({
 
     // 4. Connect to Gemini Live API using the ephemeral token (v1alpha)
     try {
+      // Keep the large Gemini browser SDK out of the initial dashboard bundle.
+      // It is only needed after the merchant explicitly starts Live Baat.
+      const { GoogleGenAI, Modality } = await import('@google/genai');
       const ai = new GoogleGenAI({
         apiKey: tokenPayload.token,
         httpOptions: { apiVersion: tokenPayload.apiVersion || 'v1alpha' }

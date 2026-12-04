@@ -1,0 +1,54 @@
+name: Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and business-rule audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Type-check and produce deployment bundle
+        run: npm run build
+
+      - name: Start local API
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/munshi-vite.log 2>&1 &
+          echo $! > /tmp/munshi-vite.pid
+
+      - name: Wait for readiness
+        run: |
+          for i in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:5173/api > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/munshi-vite.log
+          exit 1
+
+      - name: Run deterministic business-rule suites
+        run: |
+          npm run test:commands
+          npm run test:business
+
+      - name: Print server log on failure
+        if: failure()
+        run: cat /tmp/munshi-vite.log || true
