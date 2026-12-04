@@ -32,6 +32,17 @@ import {
 
 export type CloudSyncState = 'CLOUD_CONNECTED' | 'OFFLINE' | 'CLOUD_SYNC_FAILED';
 
+const asText = (value: unknown, fallback = ''): string =>
+  typeof value === 'string' ? value : fallback;
+
+const asNumber = (value: unknown, fallback = 0): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+
+const asUnit = (value: unknown): Product['unit'] => {
+  const units: Product['unit'][] = ['kg', 'g', 'litre', 'packet', 'piece', 'dozen', 'carton'];
+  return units.includes(value as Product['unit']) ? (value as Product['unit']) : 'piece';
+};
+
 export interface CloudSyncStatus {
   state: CloudSyncState;
   error?: string;
@@ -206,11 +217,20 @@ export class FirestoreService {
         if (!snap.empty) {
           const prods: Product[] = [];
           snap.forEach(d => {
-            const data = d.data();
+            const data = d.data() as Partial<Product> & { stock?: unknown };
+            const name = asText(data.nameRoman, asText(data.nameEn, d.id));
             prods.push({
-              ...(data as Product),
+              ...data,
               id: d.id,
-              stockQuantity: data.stockQuantity ?? data.stock ?? 0
+              nameEn: asText(data.nameEn, name),
+              nameUr: asText(data.nameUr, name),
+              nameRoman: name,
+              category: asText(data.category, 'General'),
+              unit: asUnit(data.unit),
+              costPrice: asNumber(data.costPrice),
+              sellingPrice: asNumber(data.sellingPrice),
+              stockQuantity: asNumber(data.stockQuantity ?? data.stock),
+              minStockThreshold: asNumber(data.minStockThreshold, 4)
             });
           });
           onUpdate(prods);
@@ -238,7 +258,18 @@ export class FirestoreService {
         if (!snap.empty) {
           const custs: Customer[] = [];
           snap.forEach(d => {
-            custs.push({ ...(d.data() as Customer), id: d.id });
+            const data = d.data() as Partial<Customer>;
+            const name = asText(data.nameRoman, asText(data.nameEn, d.id));
+            custs.push({
+              ...data,
+              id: d.id,
+              nameEn: asText(data.nameEn, name),
+              nameUr: asText(data.nameUr, name),
+              nameRoman: name,
+              phone: asText(data.phone, '-'),
+              totalUdhaar: asNumber(data.totalUdhaar),
+              creditLimit: asNumber(data.creditLimit)
+            });
           });
           onUpdate(custs);
         }
@@ -260,16 +291,44 @@ export class FirestoreService {
         if (!snap.empty) {
           const salesWithOrder: Array<{ sale: Sale; sortTs: number }> = [];
           snap.forEach(d => {
-            const data = d.data();
+            const data = d.data() as Partial<Sale> & { kind?: unknown; createdAtServer?: { toMillis?: () => number } };
             if (data.kind !== 'PAYMENT') {
+              const items = Array.isArray(data.items)
+                ? data.items
+                    .filter(item => item && typeof item === 'object')
+                    .map(item => ({
+                      productId: asText(item.productId),
+                      productName: asText(item.productName, 'Item'),
+                      quantity: asNumber(item.quantity),
+                      unit: asText(item.unit, 'piece'),
+                      unitPrice: asNumber(item.unitPrice),
+                      subtotal: asNumber(item.subtotal)
+                    }))
+                : [];
+              const summary = asText(data.summary, items.map(item => `${item.productName} ${item.quantity}`).join(', '));
+              // Ignore incomplete legacy documents instead of allowing one bad
+              // Firestore record to crash the whole dashboard.
+              if (!summary && items.length === 0) return;
               const serverMs =
                 typeof data.createdAtServer?.toMillis === 'function'
                   ? data.createdAtServer.toMillis()
-                  : Number.isFinite(Date.parse(data.createdAt))
-                  ? Date.parse(data.createdAt)
+                  : Number.isFinite(Date.parse(asText(data.createdAt)))
+                  ? Date.parse(asText(data.createdAt))
                   : 0;
               salesWithOrder.push({
-                sale: { ...(data as Sale), id: d.id },
+                sale: {
+                  ...data,
+                  id: d.id,
+                  invoiceNumber: asText(data.invoiceNumber, d.id),
+                  customerName: asText(data.customerName),
+                  items,
+                  totalAmount: asNumber(data.totalAmount),
+                  paymentType: data.paymentType === 'UDHAAR' ? 'UDHAAR' : 'CASH',
+                  cashPaid: asNumber(data.cashPaid),
+                  udhaarAmount: asNumber(data.udhaarAmount),
+                  createdAt: asText(data.createdAt, new Date(serverMs || Date.now()).toISOString()),
+                  summary
+                },
                 sortTs: serverMs
               });
             }
