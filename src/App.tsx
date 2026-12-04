@@ -638,7 +638,47 @@ export const App: React.FC = () => {
     setExecutionError(null);
 
     try {
-      if (currentAction.intent === 'RESTOCK') {
+      if (currentAction.id.startsWith('live-act-')) {
+        const toolName =
+          currentAction.intent === 'RESTOCK'
+            ? 'update_inventory'
+            : currentAction.intent === 'CUSTOMER_PAYMENT'
+              ? 'record_customer_payment'
+              : 'create_sale';
+        const res = await fetch('/api/live/tool', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-store-token': storeToken
+          },
+          body: JSON.stringify({
+            toolName,
+            args: {
+              confirmationMode: 'CONFIRM',
+              pendingActionId: currentAction.id
+            },
+            callId: `ui-confirm-${currentAction.id}`,
+            sessionId: 'ui-confirm'
+          })
+        });
+        const data = await res.json();
+        if (Array.isArray(data.events)) {
+          setActivityEvents(prev => mergeExecutionEvents(prev, data.events));
+        }
+        if (res.ok && data.ok && data.lifecycle === 'EXECUTED_AND_VERIFIED' && data.state) {
+          applyServerState(data.state);
+          const summary =
+            data.toolResponse?.summary ||
+            data.toolResponse?.verificationDetail ||
+            'Transaction kamiyabi se darj ho gaya!';
+          setSuccessMessage(summary);
+          liveAgent.notifyUiDecision(`The shopkeeper confirmed the pending action. It has already been executed and verified: ${summary}. Do not execute it again.`);
+        } else {
+          setExecutionError(
+            data.error || data.toolResponse?.error || 'Transaction confirm nahi ho saka. Dobara preview karein.'
+          );
+        }
+      } else if (currentAction.intent === 'RESTOCK') {
         const item = currentAction.items[0];
         if (!item) {
           setExecutionError('Restock ke liye product muntakhib nahi hai.');

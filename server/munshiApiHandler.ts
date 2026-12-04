@@ -22,7 +22,7 @@ import {
   clearPendingLiveAction
 } from './liveAgent';
 import { mintFirebaseCustomToken } from './firebaseAdmin';
-import type { SupplierOrderDraft, ToolCallTrace } from '../src/types';
+import type { Customer, Product, SupplierOrderDraft, ToolCallTrace } from '../src/types';
 
 interface InterpretRequestBody {
   rawText: string;
@@ -388,7 +388,7 @@ Rules:
   });
 
   // Live Token
-  middlewares.use('/api/live-token', async (req, res, next) => {
+  const handleLiveToken: MiddlewareHandler = async (req, res, next) => {
     if (req.method !== 'POST') return next();
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -398,20 +398,198 @@ Rules:
       return;
     }
     try {
-      const tokenData = await createLiveEphemeralToken(effectiveKey, auth.storeId);
-      sendJson(res, 200, { ok: true, ...tokenData });
+      const tokenData = await createLiveEphemeralToken(effectiveKey, auth.storeId, auth.storeName);
+      sendJson(res, tokenData.status, tokenData.body);
     } catch (err: any) {
       sendJson(res, 500, { ok: false, error: err?.message || 'Failed to create ephemeral token.' });
     }
-  });
+  };
+  middlewares.use('/api/live/token', handleLiveToken);
+  middlewares.use('/api/live-token', handleLiveToken);
 
   // Full state query
   middlewares.use('/api/state', async (req, res, next) => {
     if (req.method !== 'GET') return next();
     const auth = await requireAuth(req, res);
     if (!auth) return;
-    const state = getPublicState(auth.storeId);
+    const state = await getPublicState(auth.storeId);
     sendJson(res, 200, { ok: true, storeId: auth.storeId, state });
+  });
+
+  middlewares.use('/api/live/tool', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{
+        toolName: string;
+        args?: Record<string, any>;
+        callId?: string;
+        sessionId?: string;
+      }>(req);
+      const result = await executeLiveToolCall(auth.storeId, body);
+      sendJson(res, result.status, result);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Live tool execution failed.' });
+    }
+  });
+
+  middlewares.use('/api/live/cancel', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{ actionId?: string }>(req);
+      const removed = body.actionId ? clearPendingLiveAction(auth.storeId, body.actionId) : false;
+      sendJson(res, 200, { ok: true, removed });
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not cancel live action.' });
+    }
+  });
+
+  middlewares.use('/api/sales', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{
+        actionId: string;
+        customerId?: string;
+        paymentType: 'CASH' | 'UDHAAR';
+        items: Array<{ productId: string; quantity: number }>;
+      }>(req);
+      const result = await executeSaleOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Sale execution failed.' });
+    }
+  });
+
+  middlewares.use('/api/payments', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{ actionId?: string; customerId: string; amount: number }>(req);
+      const result = await recordPaymentOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Payment execution failed.' });
+    }
+  });
+
+  middlewares.use('/api/restock', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{
+        actionId?: string;
+        productId: string;
+        quantity: number;
+        unit?: string;
+      }>(req);
+      const result = await restockProductOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Restock failed.' });
+    }
+  });
+
+  middlewares.use('/api/reset', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const result = await resetDbOnServer(auth.storeId);
+    sendJson(res, result.status, result.body);
+  });
+
+  middlewares.use('/api/customers', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<Partial<Customer>>(req);
+      const result = await addCustomerOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not add customer.' });
+    }
+  });
+
+  middlewares.use('/api/products', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<Partial<Product>>(req);
+      const result = await addProductOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not add product.' });
+    }
+  });
+
+  middlewares.use('/api/store', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<{ storeName?: string }>(req);
+      const result = await updateStoreNameOnServer(auth.storeId, body.storeName || '');
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not update store name.' });
+    }
+  });
+
+  middlewares.use('/api/tools/reorder-draft', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<Record<string, unknown>>(req);
+      const result = await runBusinessTool(auth.storeId, 'generate_supplier_order_draft', body);
+      sendJson(res, result.ok ? 200 : 400, result);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not generate reorder draft.' });
+    }
+  });
+
+  middlewares.use('/api/tools/approve-order', async (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody<Partial<SupplierOrderDraft> & { draft?: SupplierOrderDraft }>(req);
+      const suppliedDraft = body.draft || (body as SupplierOrderDraft);
+      const result = await saveSupplierOrderDraft(auth.storeId, {
+        ...suppliedDraft,
+        supplierName: body.supplierName || suppliedDraft.supplierName || '',
+        supplierPhone: body.supplierPhone || suppliedDraft.supplierPhone || ''
+      });
+      sendJson(res, result.status, result.body);
+    } catch (err: any) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not approve supplier order.' });
+    }
+  });
+
+  middlewares.use('/api/events', async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+    const unsubscribe = subscribeExecutionEvents((storeId, event) => {
+      if (storeId === auth.storeId && !res.writableEnded) {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    });
+    res.on('close', unsubscribe);
   });
 }
 
