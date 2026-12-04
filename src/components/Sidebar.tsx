@@ -21,7 +21,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange, langua
   ];
 
   return (
-    <aside className="w-60 shrink-0 bg-[#0d1a14] text-white flex flex-col justify-between min-h-screen px-4 py-6 border-r border-[#1a3a2a] select-none">
+    <>
+    <aside className="hidden w-60 shrink-0 bg-[#0d1a14] text-white lg:flex flex-col justify-between min-h-screen px-4 py-6 border-r border-[#1a3a2a] select-none">
       <div>
         <div className="flex items-center gap-3 px-2 mb-8">
           <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0">
@@ -83,5 +84,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange, langua
         </div>
       </div>
     </aside>
+
+    {/* Thumb-friendly navigation for phones. */}
+    <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-[#1a3a2a] bg-[#0d1a14]/95 px-1 py-2 backdrop-blur-lg lg:hidden">
+      {navItems.map(item => {
+        const Icon = item.icon;
+        const isActive = activeTab === item.id;
+        return (
+          <button
+            key={item.id}
+            onClick={() => onTabChange(item.id)}
+            className={`flex min-w-12 flex-col items-center gap-1 rounded-xl px-2 py-1 text-[10px] font-bold transition ${isActive ? 'text-emerald-400' : 'text-gray-500'}`}
+          >
+            <Icon className={`h-5 w-5 ${isActive ? 'text-emerald-400' : ''}`} />
+            <span>{isUrdu ? item.labelUr : item.labelEn}</span>
+          </button>
+        );
+      })}
+    </nav>
+    </>
   );
 };

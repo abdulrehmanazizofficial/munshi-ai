@@ -162,7 +162,7 @@ export const MunshiHero: React.FC<MunshiHeroProps> = ({
     (liveVoice!.transcripts.length > 0 || Boolean(liveVoice!.liveUserDraft) || Boolean(liveVoice!.liveModelDraft));
 
   return (
-    <div className="relative overflow-hidden rounded-3xl border border-[#1a3a2a] bg-gradient-to-b from-[#0d1a14] via-[#111f18] to-[#0d1a14] p-6 pb-7 shadow-lg mosque-bg mb-5 transition-all">
+    <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl border border-[#1a3a2a] bg-gradient-to-b from-[#0d1a14] via-[#111f18] to-[#0d1a14] p-4 sm:p-6 pb-5 sm:pb-7 shadow-lg mosque-bg mb-5 transition-all">
       {/* Top Row: AI Munshi Badge + Connection Indicator + Mode Switch */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 mb-4">
         <div className="flex items-center gap-2.5">

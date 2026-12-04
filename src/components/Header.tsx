@@ -24,14 +24,14 @@ export const Header: React.FC<HeaderProps> = ({
   const unreadCount = notifications.filter(n => !n.read).length;
 
   return (
-    <header className="flex items-center justify-between py-4 px-6 bg-transparent">
-      <div className="relative">
+    <header className="flex items-center justify-between gap-2 py-3 sm:py-4 sm:px-2 bg-transparent">
+      <div className="relative min-w-0 flex-1 sm:flex-none">
         <button
           onClick={() => setStoreMenuOpen(!storeMenuOpen)}
-          className="flex items-center gap-2.5 px-4 py-2 bg-[#111f18] rounded-full border border-[#1a3a2a] shadow-sm hover:bg-[#162b1f] text-white font-semibold text-sm transition"
+          className="flex w-full items-center gap-2 px-3 py-2 bg-[#111f18] rounded-full border border-[#1a3a2a] shadow-sm hover:bg-[#162b1f] text-white font-semibold text-sm transition sm:w-auto sm:px-4"
         >
           <Store className="w-4 h-4 text-emerald-400" />
-          <span>{storeName}</span>
+          <span className="truncate">{storeName}</span>
           <ChevronDown className="w-3.5 h-3.5 text-gray-500 ml-1" />
         </button>
 
@@ -55,7 +55,7 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
         {cloudSyncStatus && (
           <div
             data-testid="cloud-sync-badge"
@@ -75,7 +75,7 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
             )}
-            <span>
+            <span className="hidden sm:inline">
               {cloudSyncStatus.state === 'CLOUD_CONNECTED'
                 ? 'CLOUD CONNECTED'
                 : cloudSyncStatus.state === 'OFFLINE'
@@ -87,11 +87,11 @@ export const Header: React.FC<HeaderProps> = ({
 
         <button
           onClick={onLanguageToggle}
-          className="flex items-center gap-1.5 px-3.5 py-2 bg-[#111f18] rounded-full border border-[#1a3a2a] shadow-sm hover:bg-[#162b1f] text-sm font-semibold text-white transition"
+          className="flex items-center gap-1.5 px-2.5 py-2 sm:px-3.5 bg-[#111f18] rounded-full border border-[#1a3a2a] shadow-sm hover:bg-[#162b1f] text-sm font-semibold text-white transition"
         >
           <Globe className="w-4 h-4 text-emerald-400" />
-          <span>{language === 'ur' ? 'اردو' : 'English'}</span>
-          <ChevronDown className="w-3.5 h-3.5 text-gray-500 ml-0.5" />
+          <span className="hidden sm:inline">{language === 'ur' ? 'اردو' : 'English'}</span>
+          <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-gray-500 ml-0.5" />
         </button>
 
         <button
@@ -106,7 +106,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </button>
 
-        <div className="w-9 h-9 rounded-full bg-emerald-500 text-white flex items-center justify-center font-bold text-sm shadow-sm ring-2 ring-emerald-500/30">
+        <div className="hidden sm:flex w-9 h-9 rounded-full bg-emerald-500 text-white items-center justify-center font-bold text-sm shadow-sm ring-2 ring-emerald-500/30">
           A
         </div>
       </div>

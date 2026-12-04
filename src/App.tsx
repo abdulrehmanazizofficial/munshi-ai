@@ -1091,7 +1091,7 @@ export const App: React.FC = () => {
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 max-w-7xl mx-auto px-4 sm:px-6 pb-20">
+      <div className="flex-1 flex flex-col min-w-0 max-w-7xl mx-auto w-full px-3 sm:px-6 pb-36 lg:pb-20">
         {/* Header Bar */}
         <Header
           storeName={storeName}
