@@ -49672,6 +49672,10 @@ function hashPin(pin) {
   return crypto2.createHash("sha256").update(`munshi-salt:${pin}`).digest("hex");
 }
 var listeners = /* @__PURE__ */ new Set();
+function subscribeExecutionEvents(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
 function emitExecutionEvent(storeId, partial) {
   const event = {
     id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -50320,6 +50324,100 @@ async function restockProductOnServer(storeId, payload) {
     };
   });
 }
+async function addCustomerOnServer(storeId, payload) {
+  return withLock(async () => {
+    const db = readDb();
+    const store = db.stores[storeId];
+    if (!store) return { status: 404, body: { ok: false, error: "Store not found" } };
+    const cust = {
+      id: `cust-${Date.now()}`,
+      storeId,
+      nameRoman: (payload.nameRoman || "New Customer").trim(),
+      nameEn: (payload.nameEn || payload.nameRoman || "New Customer").trim(),
+      nameUr: (payload.nameUr || payload.nameRoman || "\u0646\u06CC\u0627 \u06AF\u0627\u06C1\u06A9").trim(),
+      phone: payload.phone || "0300-0000000",
+      totalUdhaar: 0,
+      creditLimit: payload.creditLimit || 1e4,
+      lastTransactionAt: "Just now"
+    };
+    store.customers = [...store.customers, cust];
+    writeDb(db);
+    return { status: 200, body: { ok: true, customer: cust, customers: store.customers } };
+  });
+}
+async function addProductOnServer(storeId, payload) {
+  return withLock(async () => {
+    const db = readDb();
+    const store = db.stores[storeId];
+    if (!store) return { status: 404, body: { ok: false, error: "Store not found" } };
+    const roman = (payload.nameRoman || "New Product").trim();
+    const unit = payload.unit || "kg";
+    const prod = {
+      id: `prod-${Date.now()}`,
+      storeId,
+      nameEn: (payload.nameEn || roman).trim(),
+      nameUr: (payload.nameUr || roman).trim(),
+      nameRoman: roman,
+      aliases: payload.aliases || [roman.toLowerCase()],
+      category: payload.category || "General",
+      unit,
+      packageSize: payload.packageSize || 1,
+      packageUnit: payload.packageUnit || unit,
+      inventoryUnit: payload.inventoryUnit || unit,
+      sellingUnit: payload.sellingUnit || unit,
+      conversionFactor: payload.conversionFactor || 1,
+      costPrice: payload.costPrice || 50,
+      sellingPrice: payload.sellingPrice || 70,
+      stockQuantity: payload.stockQuantity || 10,
+      minStockThreshold: payload.minStockThreshold || 5
+    };
+    store.products = [...store.products, prod];
+    writeDb(db);
+    return { status: 200, body: { ok: true, product: prod, products: store.products } };
+  });
+}
+async function updateStoreNameOnServer(storeId, storeName) {
+  return withLock(async () => {
+    const db = readDb();
+    const store = db.stores[storeId];
+    if (!store) return { status: 404, body: { ok: false, error: "Store not found" } };
+    store.storeName = storeName.trim() || store.storeName;
+    writeDb(db);
+    return { status: 200, body: { ok: true, storeName: store.storeName } };
+  });
+}
+async function saveSupplierOrderDraft(storeId, draft) {
+  return withLock(async () => {
+    const db = readDb();
+    const store = db.stores[storeId];
+    if (!store) return { status: 404, body: { ok: false, error: "Store not found" } };
+    const saved = {
+      ...draft,
+      storeId,
+      status: "APPROVED"
+    };
+    store.supplierOrders = [saved, ...store.supplierOrders];
+    writeDb(db);
+    return { status: 200, body: { ok: true, order: saved, state: publicStoreState(store) } };
+  });
+}
+async function resetDbOnServer(storeId) {
+  return withLock(async () => {
+    const db = readDb();
+    const existing = db.stores[storeId];
+    if (!existing) return { status: 404, body: { ok: false, error: "Store not found" } };
+    const fresh = createStoreSeed(storeId, existing.storeName, storeId === "store-al-rehman" ? "1234" : "5678");
+    db.stores[storeId] = fresh;
+    writeDb(db);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        state: publicStoreState(fresh)
+      }
+    };
+  });
+}
 
 // server/tools.ts
 var BUSINESS_TOOLS = [
@@ -50787,6 +50885,800 @@ async function runBusinessTool(storeId, toolName, args) {
 
 // server/liveAgent.ts
 import crypto3 from "node:crypto";
+
+// src/services/aiMunshiService.ts
+var URDU_NUMBER_WORDS = [
+  [/\b(aik|ek|one)\b|ایک/i, 1],
+  [/\b(do|two)\b|دو/i, 2],
+  [/\b(teen|three)\b|تین/i, 3],
+  [/\b(chaar|char|four)\b|چار/i, 4],
+  [/\b(paanch|panch|five)\b|پانچ/i, 5],
+  [/\b(chhay|chay|six)\b|چھ/i, 6],
+  [/\b(saat|seven)\b|سات/i, 7],
+  [/\b(aath|eight)\b|آٹھ/i, 8],
+  [/\b(nau|nine)\b|نو/i, 9],
+  [/\b(das|ten)\b|دس/i, 10],
+  [/\b(aadha|adha|half)\b|آدھا/i, 0.5]
+];
+var UNIT_CANONICAL_MAP = {
+  kg: "kg",
+  kilo: "kg",
+  kilogram: "kg",
+  \u06A9\u0644\u0648: "kg",
+  g: "g",
+  gram: "g",
+  \u06AF\u0631\u0627\u0645: "g",
+  l: "litre",
+  litre: "litre",
+  liter: "litre",
+  \u0644\u06CC\u0679\u0631: "litre",
+  packet: "packet",
+  packets: "packet",
+  pkt: "packet",
+  pack: "packet",
+  \u067E\u06CC\u06A9\u0679: "packet",
+  \u067E\u06CC\u06A9\u0679\u0633: "packet",
+  piece: "piece",
+  pc: "piece",
+  pcs: "piece",
+  dana: "piece",
+  \u0639\u062F\u062F: "piece",
+  dozen: "dozen",
+  darjan: "dozen",
+  \u062F\u0631\u062C\u0646: "dozen",
+  carton: "carton",
+  \u06A9\u0627\u0631\u0679\u0646: "carton"
+};
+var DEFAULT_ALIASES = {
+  "prod-cheeni": ["cheeni", "chini", "sugar", "shakar", "\u0686\u06CC\u0646\u06CC"],
+  "prod-oil": ["oil", "cooking oil", "tel", "tail", "\u0622\u0626\u0644", "\u062A\u06CC\u0644", "\u06A9\u0648\u06A9\u0646\u06AF \u0622\u0626\u0644"],
+  "prod-atta-5kg": ["atta", "aata", "ata", "flour", "\u0622\u0679\u0627", "\u0627\u0679\u0627", "\u0622\u0679\u06D2", "\u0627\u0679\u06D2"],
+  "prod-milk-1l": ["milk", "doodh", "dudh", "\u062F\u0648\u062F\u06BE"],
+  "prod-bread": ["bread", "double roti", "roti", "\u0688\u0628\u0644 \u0631\u0648\u0679\u06CC"],
+  "prod-tea": ["tea", "chai", "patti", "tapal", "\u0686\u0627\u0626\u06D2", "\u067E\u062A\u06CC"],
+  "prod-rice-5kg": ["rice", "chawal", "basmati", "\u0686\u0627\u0648\u0644"],
+  "prod-daal-chana": ["daal", "dal", "chana", "daal chana", "\u062F\u0627\u0644", "\u062F\u0627\u0644 \u0686\u0646\u0627"],
+  "prod-ghee-1kg": ["ghee", "dalda", "\u06AF\u06BE\u06CC"],
+  "prod-surf": ["surf", "detergent", "washing powder", "\u0633\u0631\u0641"],
+  "prod-soap": ["soap", "sabun", "lifebuoy", "\u0635\u0627\u0628\u0646"]
+};
+var AiMunshiService = class {
+  static normalizeUnitName(rawUnit) {
+    if (!rawUnit) return void 0;
+    const clean = rawUnit.toLowerCase().trim();
+    return UNIT_CANONICAL_MAP[clean];
+  }
+  /**
+   * Normalize requested quantity & unit into the product's inventory tracking unit.
+   * Prevents confusing "5kg packet" with "5 packets".
+   */
+  static normalizeQuantityForProduct(product, requestedQty, rawUnit) {
+    const invUnit = product.inventoryUnit || product.unit;
+    if (!rawUnit) {
+      return { ok: true, normalizedQuantity: requestedQty, requestedUnit: invUnit };
+    }
+    const canonical = this.normalizeUnitName(rawUnit);
+    if (!canonical) {
+      return {
+        ok: false,
+        errorEn: `Unit "${rawUnit}" support nahi hai. Barah-e-karam ${invUnit} mein batayein.`,
+        errorUr: `\u06CC\u0648\u0646\u0679 "${rawUnit}" \u062F\u0631\u0633\u062A \u0646\u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 ${invUnit} \u0645\u06CC\u06BA \u0628\u062A\u0627\u0626\u06CC\u06BA\u06D4`
+      };
+    }
+    if (canonical === invUnit) {
+      return { ok: true, normalizedQuantity: requestedQty, requestedUnit: canonical };
+    }
+    if (invUnit === "packet" && product.packageUnit && product.conversionFactor && product.conversionFactor > 0) {
+      let effectiveRequestedInPkgUnit = null;
+      if (canonical === product.packageUnit) {
+        effectiveRequestedInPkgUnit = requestedQty;
+      } else if (canonical === "kg" && product.packageUnit === "g") {
+        effectiveRequestedInPkgUnit = requestedQty * 1e3;
+      } else if (canonical === "g" && product.packageUnit === "kg") {
+        effectiveRequestedInPkgUnit = requestedQty / 1e3;
+      }
+      if (effectiveRequestedInPkgUnit !== null) {
+        const packets = effectiveRequestedInPkgUnit / product.conversionFactor;
+        if (!Number.isInteger(packets) || packets <= 0) {
+          return {
+            ok: false,
+            errorEn: `${product.nameRoman} ${product.packageSize}${product.packageUnit} ke packet mein aata hai; ${requestedQty} ${canonical} poora packet nahi banta. Kitne packets chahiye?`,
+            errorUr: `${product.nameUr || product.nameRoman} ${product.packageSize}${product.packageUnit} \u06A9\u06D2 \u067E\u06CC\u06A9\u0679 \u0645\u06CC\u06BA \u0622\u062A\u0627 \u06C1\u06D2\u061B ${requestedQty} ${canonical} \u067E\u0648\u0631\u0627 \u067E\u06CC\u06A9\u0679 \u0646\u06C1\u06CC\u06BA \u0628\u0646\u062A\u0627\u06D4 \u06A9\u062A\u0646\u06D2 \u067E\u06CC\u06A9\u0679\u0633 \u062F\u0631\u06A9\u0627\u0631 \u06C1\u06CC\u06BA\u061F`
+          };
+        }
+        return {
+          ok: true,
+          normalizedQuantity: packets,
+          requestedUnit: canonical,
+          conversionNote: `${requestedQty} ${canonical} = ${packets} ${invUnit} (${product.packageSize}${product.packageUnit}/${invUnit})`
+        };
+      }
+    }
+    if (invUnit === "litre" && canonical === "packet" && product.packageUnit === "litre" && product.conversionFactor && product.conversionFactor > 0) {
+      const litres = requestedQty * product.conversionFactor;
+      return {
+        ok: true,
+        normalizedQuantity: litres,
+        requestedUnit: canonical,
+        conversionNote: `${requestedQty} packet = ${litres} ${invUnit}`
+      };
+    }
+    return {
+      ok: false,
+      errorEn: `${product.nameRoman} ${invUnit} mein track hota hai, ${canonical} mein nahi. Barah-e-karam ${invUnit} mein batayein.`,
+      errorUr: `${product.nameUr || product.nameRoman} ${invUnit} \u0645\u06CC\u06BA \u0679\u0631\u06CC\u06A9 \u06C1\u0648\u062A\u0627 \u06C1\u06D2\u060C ${canonical} \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA\u06D4`
+    };
+  }
+  static extractQuantity(text) {
+    const digitMatch = text.match(/(\d+(?:\.\d+)?)/);
+    if (digitMatch) {
+      const val = parseFloat(digitMatch[1]);
+      return Number.isFinite(val) && val > 0 ? val : null;
+    }
+    for (const [pattern, val] of URDU_NUMBER_WORDS) {
+      if (pattern.test(text)) {
+        return val;
+      }
+    }
+    return null;
+  }
+  static extractUnit(text) {
+    const lower2 = text.toLowerCase();
+    const unsupportedMatch = lower2.match(/\b(metre|meter|meters|km|kilometer|inch|foot|feet|gallon|ounce)\b/);
+    if (unsupportedMatch) {
+      return { unsupported: unsupportedMatch[1] };
+    }
+    const unitMatch = lower2.match(
+      /\b(kg|kilo|kilogram|g|gram|litre|liter|l|packets|packet|pkt|pack|piece|pc|pcs|dana|dozen|darjan|carton)\b|کلو|گرام|لیٹر|پیکٹس|پیکٹ|درجن/
+    );
+    if (unitMatch) {
+      return { unit: unitMatch[0] };
+    }
+    return {};
+  }
+  static getProductTerms(product) {
+    const terms = /* @__PURE__ */ new Set();
+    const add = (s2) => {
+      if (s2 && s2.trim()) terms.add(s2.trim().toLowerCase());
+    };
+    add(product.nameEn);
+    add(product.nameRoman);
+    add(product.nameUr);
+    product.aliases?.forEach(add);
+    DEFAULT_ALIASES[product.id]?.forEach(add);
+    const stopWords = /* @__PURE__ */ new Set([
+      "1kg",
+      "5kg",
+      "1l",
+      "500g",
+      "packet",
+      "packets",
+      "pack",
+      "kg",
+      "kilo",
+      "litre",
+      "liter",
+      "gram",
+      "grams",
+      "piece",
+      "pieces",
+      "and",
+      "the",
+      "\u06A9\u0644\u0648",
+      "\u0644\u06CC\u0679\u0631",
+      "\u067E\u06CC\u06A9\u0679",
+      "\u067E\u06CC\u06A9\u0679\u0633",
+      "\u06AF\u0631\u0627\u0645",
+      "\u0639\u062F\u062F",
+      "\u0627\u0648\u0631",
+      "\u06A9\u06CC",
+      "\u06A9\u0627",
+      "\u06A9\u06D2"
+    ]);
+    for (const field of [product.nameEn, product.nameRoman, product.nameUr]) {
+      if (!field) continue;
+      for (const word of field.toLowerCase().split(/[\s()]+/)) {
+        if (word.length >= 3 && !stopWords.has(word) && !/^\d+$/.test(word)) {
+          terms.add(word);
+        }
+      }
+    }
+    return Array.from(terms);
+  }
+  static resolveProduct(query, products) {
+    const lower2 = query.toLowerCase().trim();
+    if (!lower2) return { notFound: true };
+    const exact = products.find(
+      (p) => p.id.toLowerCase() === lower2 || p.nameRoman.toLowerCase() === lower2 || p.nameEn.toLowerCase() === lower2 || p.nameUr === query.trim()
+    );
+    if (exact) return { match: exact };
+    const scored = [];
+    for (const product of products) {
+      const terms = this.getProductTerms(product);
+      let bestScore = 0;
+      for (const term of terms) {
+        if (term === lower2) {
+          bestScore = Math.max(bestScore, 100);
+        } else if (lower2.includes(term)) {
+          bestScore = Math.max(bestScore, 80 + term.length);
+        } else if (term.includes(lower2) && lower2.length >= 3) {
+          bestScore = Math.max(bestScore, 60 + lower2.length);
+        }
+      }
+      if (bestScore > 0) {
+        scored.push({ product, score: bestScore });
+      }
+    }
+    if (scored.length === 0) return { notFound: true };
+    scored.sort((a, b) => b.score - a.score);
+    const topScore = scored[0].score;
+    const tied = scored.filter((s2) => topScore - s2.score <= 5 && s2.product.id !== scored[0].product.id);
+    if (tied.length > 0) {
+      return { ambiguous: [scored[0].product, ...tied.map((t2) => t2.product)] };
+    }
+    return { match: scored[0].product };
+  }
+  static extractAllProductsFromText(text, products) {
+    const lower2 = text.toLowerCase();
+    const hits = [];
+    for (const product of products) {
+      const terms = this.getProductTerms(product);
+      let bestIdx = -1;
+      let bestLen = 0;
+      for (const term of terms) {
+        const idx = lower2.indexOf(term);
+        if (idx !== -1 && term.length > bestLen) {
+          bestIdx = idx;
+          bestLen = term.length;
+        }
+      }
+      if (bestIdx !== -1) {
+        hits.push({ product, index: bestIdx, termLength: bestLen });
+      }
+    }
+    if (hits.length === 0) {
+      return { resolved: [] };
+    }
+    hits.sort((a, b) => a.index - b.index);
+    const sameSpot = hits.filter((h2) => Math.abs(h2.index - hits[0].index) <= 2 && h2.termLength === hits[0].termLength);
+    if (sameSpot.length > 1) {
+      return { resolved: [], ambiguous: sameSpot.map((s2) => s2.product) };
+    }
+    const resolved = hits.map((hit, idx) => {
+      const start = idx === 0 ? 0 : Math.max(0, hit.index - 18);
+      const end = idx + 1 < hits.length ? hits[idx + 1].index : text.length;
+      const segment = text.slice(start, Math.min(end, hit.index + hit.termLength + 20));
+      const qty = this.extractQuantity(segment) ?? this.extractQuantity(text);
+      const unitInfo = this.extractUnit(segment.trim() ? segment : text);
+      return {
+        product: hit.product,
+        quantity: qty,
+        unit: unitInfo.unit || this.extractUnit(text).unit,
+        unsupportedUnit: unitInfo.unsupported || this.extractUnit(text).unsupported
+      };
+    });
+    return { resolved };
+  }
+  static resolveCustomer(query, customers) {
+    const lower2 = query.toLowerCase().trim();
+    if (!lower2) return {};
+    const matches = customers.filter((c) => {
+      const en = c.nameEn.toLowerCase();
+      const roman = c.nameRoman.toLowerCase();
+      const ur = c.nameUr;
+      const firstToken = roman.split(" ")[0];
+      return lower2.includes(en) || lower2.includes(roman) || ur && query.includes(ur) || firstToken.length >= 3 && lower2.includes(firstToken);
+    });
+    if (matches.length === 1) return { match: matches[0] };
+    if (matches.length > 1) return { ambiguous: matches };
+    return {};
+  }
+  static classifyIntent(text) {
+    const lower2 = text.toLowerCase();
+    if (/aaj.*kitn[ia].*sale|today.*sale|total\s+sale|آج.*کتنی.*فروخت|آج.*سیل/.test(lower2)) {
+      return "SALES_QUERY";
+    }
+    if (/stock\s*check|kitna.*baqi|kitna.*stock|stock\s*kitna|kitna\s*bacha|کتنا.*باقی|کتنا.*سٹاک|اسٹاک\s*چیک/.test(lower2)) {
+      return "INVENTORY_QUERY";
+    }
+    if (/khata\s*dikhao|kitna\s*udhaar|hisaab|hisab|کھاتہ\s*دکھاؤ|کتنا\s*ادھار/.test(lower2)) {
+      return "CUSTOMER_LEDGER_QUERY";
+    }
+    if (/wasool|de\s*diye|pesay\s*diye|rupay\s*diye|jama\s*karwa|payment\s*received|وصول|دے\s*دیے/.test(lower2)) {
+      return "CUSTOMER_PAYMENT";
+    }
+    if (/stock\s*mein|add\s*kar|daal\s*do|shamil\s*kar|restock|mangwa|order|اسٹاک\s*میں\s*شامل|سٹاک\s*میں|ایڈ\s*کرو|منگوا/.test(lower2) && !/udhaar|udhar|khatay|khata|ادھار|کھاتے/.test(lower2)) {
+      return "RESTOCK";
+    }
+    if (/udhaar|udhar|khatay|khata|likh\s*do|ادھار|کھاتے/.test(lower2)) {
+      return "CREDIT_SALE";
+    }
+    if (/de\s*do|bech\s*do|sale|cash|naqad|نقد|دے\s*دو|بیچ\s*دو/.test(lower2)) {
+      return "SALE";
+    }
+    return "UNKNOWN";
+  }
+  static buildClarification(rawInput, reasonEn, reasonUr, options, toolCalls, modelUsed) {
+    return {
+      id: `act-${Date.now()}`,
+      intent: "CLARIFICATION_NEEDED",
+      items: [],
+      paymentType: "CASH",
+      totalAmount: 0,
+      confirmationText: reasonEn,
+      confirmationTextUrdu: reasonUr,
+      rawInput,
+      needsConfirmation: false,
+      needsClarification: true,
+      clarificationOptions: options,
+      errorReason: reasonEn,
+      toolCalls,
+      modelUsed
+    };
+  }
+  static interpretCommand(rawText, products, customers, todaySalesAmount = 0) {
+    const text = rawText.trim();
+    const intent = this.classifyIntent(text);
+    const customerRes = this.resolveCustomer(text, customers);
+    if (customerRes.ambiguous) {
+      return this.buildClarification(
+        text,
+        "Ek se zyada gahak milte julte hain. Barah-e-karam sahi gahak chunein.",
+        "\u0627\u06CC\u06A9 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u06AF\u0627\u06C1\u06A9 \u0645\u0644\u062A\u06D2 \u062C\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0635\u062D\u06CC\u062D \u06AF\u0627\u06C1\u06A9 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA\u06D4",
+        customerRes.ambiguous.map((c) => ({ id: c.id, label: `${c.nameRoman} (${c.nameUr})`, kind: "customer" }))
+      );
+    }
+    if (intent === "SALES_QUERY") {
+      const answerEn = `Aaj ki total sale Rs. ${todaySalesAmount.toLocaleString("en-PK")} hai.`;
+      const answerUr = `\u0622\u062C \u06A9\u06CC \u06A9\u0644 \u0641\u0631\u0648\u062E\u062A ${todaySalesAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06C1\u06D2\u06D4`;
+      return {
+        id: `act-${Date.now()}`,
+        intent: "SALES_QUERY",
+        items: [],
+        paymentType: "CASH",
+        totalAmount: todaySalesAmount,
+        confirmationText: answerEn,
+        confirmationTextUrdu: answerUr,
+        queryAnswer: answerEn,
+        queryAnswerUrdu: answerUr,
+        rawInput: text,
+        needsConfirmation: false
+      };
+    }
+    if (intent === "CUSTOMER_LEDGER_QUERY") {
+      if (!customerRes.match) {
+        return this.buildClarification(
+          text,
+          "Gahak ka naam nahi mila. Kis gahak ka khata dekhna hai?",
+          "\u06AF\u0627\u06C1\u06A9 \u06A9\u0627 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4 \u06A9\u0633 \u06AF\u0627\u06C1\u06A9 \u06A9\u0627 \u06A9\u06BE\u0627\u062A\u06C1 \u062F\u06CC\u06A9\u06BE\u0646\u0627 \u06C1\u06D2\u061F",
+          customers.map((c2) => ({ id: c2.id, label: `${c2.nameRoman} (${c2.nameUr})`, kind: "customer" }))
+        );
+      }
+      const c = customerRes.match;
+      const answerEn = `${c.nameRoman} ke zimme kul udhaar Rs. ${c.totalUdhaar.toLocaleString("en-PK")} hai.`;
+      const answerUr = `${c.nameUr || c.nameRoman} \u06A9\u06D2 \u0630\u0645\u06D2 \u06A9\u0644 \u0627\u062F\u06BE\u0627\u0631 ${c.totalUdhaar.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06C1\u06D2\u06D4`;
+      return {
+        id: `act-${Date.now()}`,
+        intent: "CUSTOMER_LEDGER_QUERY",
+        customer: c,
+        items: [],
+        paymentType: "UDHAAR",
+        totalAmount: c.totalUdhaar,
+        confirmationText: answerEn,
+        confirmationTextUrdu: answerUr,
+        queryAnswer: answerEn,
+        queryAnswerUrdu: answerUr,
+        rawInput: text,
+        needsConfirmation: false
+      };
+    }
+    if (intent === "CUSTOMER_PAYMENT") {
+      if (!customerRes.match) {
+        return this.buildClarification(
+          text,
+          "Wasooli ke liye gahak ka naam database mein nahi mila.",
+          "\u0648\u0635\u0648\u0644\u06CC \u06A9\u06D2 \u0644\u06CC\u06D2 \u06AF\u0627\u06C1\u06A9 \u06A9\u0627 \u0646\u0627\u0645 \u0688\u06CC\u0679\u0627\u0628\u06CC\u0633 \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4"
+        );
+      }
+      const amount = this.extractQuantity(text);
+      if (!amount || amount <= 0) {
+        return this.buildClarification(
+          text,
+          `Barah-e-karam batayein ${customerRes.match.nameRoman} ne kitne rupay diye hain?`,
+          `\u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0628\u062A\u0627\u0626\u06CC\u06BA ${customerRes.match.nameUr} \u0646\u06D2 \u06A9\u062A\u0646\u06D2 \u0631\u0648\u067E\u06D2 \u062F\u06CC\u06D2 \u06C1\u06CC\u06BA\u061F`
+        );
+      }
+      const c = customerRes.match;
+      return {
+        id: `act-${Date.now()}`,
+        intent: "CUSTOMER_PAYMENT",
+        customer: c,
+        items: [],
+        paymentType: "CASH",
+        totalAmount: Math.round(amount),
+        confirmationText: `Kya ${c.nameRoman} se Rs. ${Math.round(amount).toLocaleString("en-PK")} wasooli darj kar doon?`,
+        confirmationTextUrdu: `\u06A9\u06CC\u0627 ${c.nameUr || c.nameRoman} \u0633\u06D2 ${Math.round(amount).toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u0648\u0635\u0648\u0644\u06CC \u062F\u0631\u062C \u06A9\u0631 \u062F\u0648\u06BA\u061F`,
+        rawInput: text,
+        needsConfirmation: true
+      };
+    }
+    const extracted = this.extractAllProductsFromText(text, products);
+    if (extracted.ambiguous) {
+      return this.buildClarification(
+        text,
+        "Ek se zyada products milte julte hain. Barah-e-karam muntakhib karein:",
+        "\u0627\u06CC\u06A9 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u0627\u0634\u06CC\u0627\u0621 \u0645\u0644\u062A\u06CC \u062C\u0644\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA:",
+        extracted.ambiguous.map((p) => ({ id: p.id, label: `${p.nameRoman} (${p.nameUr})`, kind: "product" }))
+      );
+    }
+    if (extracted.resolved.length === 0) {
+      return this.buildClarification(
+        text,
+        "Yeh product dukan ke database mein nahi mila. Barah-e-karam sahi product ka naam likhein ya bolein.",
+        "\u06CC\u06C1 \u067E\u0631\u0648\u0688\u06A9\u0679 \u062F\u06A9\u0627\u0646 \u06A9\u06D2 \u0688\u06CC\u0679\u0627\u0628\u06CC\u0633 \u0645\u06CC\u06BA \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0635\u062D\u06CC\u062D \u0646\u0627\u0645 \u0628\u062A\u0627\u0626\u06CC\u06BA\u06D4"
+      );
+    }
+    const badUnit = extracted.resolved.find((r2) => r2.unsupportedUnit);
+    if (badUnit) {
+      return this.buildClarification(
+        text,
+        `Unit "${badUnit.unsupportedUnit}" support nahi hai. Barah-e-karam kg, litre ya packet mein batayein.`,
+        `\u06CC\u0648\u0646\u0679 "${badUnit.unsupportedUnit}" \u062F\u0631\u0633\u062A \u0646\u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u06A9\u0644\u0648\u060C \u0644\u06CC\u0679\u0631 \u06CC\u0627 \u067E\u06CC\u06A9\u0679 \u0645\u06CC\u06BA \u0628\u062A\u0627\u0626\u06CC\u06BA\u06D4`
+      );
+    }
+    if (intent === "INVENTORY_QUERY") {
+      const target = extracted.resolved[0].product;
+      const invUnit = target.inventoryUnit || target.unit;
+      const answerEn = `${target.nameRoman} ka mojooda stock ${target.stockQuantity} ${invUnit} hai.`;
+      const answerUr = `${target.nameUr || target.nameRoman} \u06A9\u0627 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0633\u0679\u0627\u06A9 ${target.stockQuantity} ${invUnit} \u06C1\u06D2\u06D4`;
+      return {
+        id: `act-${Date.now()}`,
+        intent: "INVENTORY_QUERY",
+        items: [{ product: target, quantity: target.stockQuantity, unitPrice: target.sellingPrice, subtotal: 0 }],
+        paymentType: "CASH",
+        totalAmount: 0,
+        confirmationText: answerEn,
+        confirmationTextUrdu: answerUr,
+        queryAnswer: answerEn,
+        queryAnswerUrdu: answerUr,
+        rawInput: text,
+        needsConfirmation: false
+      };
+    }
+    const missingQty = extracted.resolved.find((r2) => r2.quantity === null || r2.quantity <= 0);
+    if (missingQty) {
+      return this.buildClarification(
+        text,
+        `Barah-e-karam ${missingQty.product.nameRoman} ki miqdar (quantity) batayein.`,
+        `\u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 ${missingQty.product.nameUr || missingQty.product.nameRoman} \u06A9\u06CC \u0645\u0642\u062F\u0627\u0631 \u0628\u062A\u0627\u0626\u06CC\u06BA\u06D4`
+      );
+    }
+    const normalizedItems = [];
+    for (const r2 of extracted.resolved) {
+      const norm = this.normalizeQuantityForProduct(r2.product, r2.quantity, r2.unit);
+      if (!norm.ok || !norm.normalizedQuantity) {
+        return this.buildClarification(
+          text,
+          norm.errorEn || "Unit conversion error",
+          norm.errorUr || "\u06CC\u0648\u0646\u0679 \u06A9\u06CC \u062A\u0628\u062F\u06CC\u0644\u06CC \u0645\u06CC\u06BA \u0645\u0633\u0626\u0644\u06C1"
+        );
+      }
+      normalizedItems.push({
+        product: r2.product,
+        quantity: norm.normalizedQuantity,
+        requestedQuantity: r2.quantity,
+        requestedUnit: norm.requestedUnit,
+        conversionNote: norm.conversionNote,
+        unitPrice: r2.product.sellingPrice,
+        subtotal: Math.round(norm.normalizedQuantity * r2.product.sellingPrice)
+      });
+    }
+    if (intent === "RESTOCK") {
+      const item = normalizedItems[0];
+      const invUnit = item.product.inventoryUnit || item.product.unit;
+      const convText = item.conversionNote ? ` (${item.conversionNote})` : "";
+      return {
+        id: `act-${Date.now()}`,
+        intent: "RESTOCK",
+        items: normalizedItems,
+        paymentType: "CASH",
+        totalAmount: 0,
+        confirmationText: `${item.product.nameRoman} ke stock mein ${item.quantity} ${invUnit}${convText} add kar doon?`,
+        confirmationTextUrdu: `\u06A9\u06CC\u0627 ${item.product.nameUr || item.product.nameRoman} \u06A9\u06D2 \u0627\u0633\u0679\u0627\u06A9 \u0645\u06CC\u06BA ${item.quantity} ${invUnit} \u0634\u0627\u0645\u0644 \u06A9\u0631 \u062F\u0648\u06BA\u061F`,
+        rawInput: text,
+        needsConfirmation: true
+      };
+    }
+    const effectiveIntent = intent === "CREDIT_SALE" ? "CREDIT_SALE" : "SALE";
+    const paymentType = effectiveIntent === "CREDIT_SALE" ? "UDHAAR" : "CASH";
+    if (paymentType === "UDHAAR" && !customerRes.match) {
+      return this.buildClarification(
+        text,
+        "Udhaar ke liye gahak (customer) ka naam database mein nahi mila. Kis ke khatay mein likhna hai?",
+        "\u0627\u062F\u06BE\u0627\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u06AF\u0627\u06C1\u06A9 \u06A9\u0627 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4 \u06A9\u0633 \u06A9\u06D2 \u06A9\u06BE\u0627\u062A\u06D2 \u0645\u06CC\u06BA \u0644\u06A9\u06BE\u0646\u0627 \u06C1\u06D2\u061F",
+        customers.map((c) => ({ id: c.id, label: `${c.nameRoman} (${c.nameUr})`, kind: "customer" }))
+      );
+    }
+    const totalAmount = normalizedItems.reduce((sum, i2) => sum + i2.subtotal, 0);
+    const customer = customerRes.match;
+    let confirmationText = "";
+    let confirmationTextUrdu = "";
+    if (paymentType === "UDHAAR" && customer) {
+      confirmationText = `${customer.nameRoman} ke khatay mein Rs. ${totalAmount.toLocaleString("en-PK")} add kar doon?`;
+      confirmationTextUrdu = `\u06A9\u06CC\u0627 ${customer.nameUr || customer.nameRoman} \u06A9\u06D2 \u06A9\u06BE\u0627\u062A\u06D2 \u0645\u06CC\u06BA ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u062C\u0645\u0639 \u06A9\u0631 \u062F\u0648\u06BA\u061F`;
+    } else if (customer) {
+      confirmationText = `${customer.nameRoman} ki sale Rs. ${totalAmount.toLocaleString("en-PK")} (Cash) darj kar dein?`;
+      confirmationTextUrdu = `\u06A9\u06CC\u0627 ${customer.nameUr || customer.nameRoman} \u06A9\u06CC \u0646\u0642\u062F \u0641\u0631\u0648\u062E\u062A ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u062F\u0631\u062C \u06A9\u0631 \u062F\u06CC\u06BA\u061F`;
+    } else {
+      confirmationText = `Rs. ${totalAmount.toLocaleString("en-PK")} ki naqad sale confirm karein?`;
+      confirmationTextUrdu = `\u06A9\u06CC\u0627 ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06A9\u06CC \u0646\u0642\u062F \u0641\u0631\u0648\u062E\u062A \u062A\u0635\u062F\u06CC\u0642 \u06A9\u0631\u06CC\u06BA\u061F`;
+    }
+    return {
+      id: `act-${Date.now()}`,
+      intent: effectiveIntent,
+      customer,
+      items: normalizedItems,
+      paymentType,
+      totalAmount,
+      confirmationText,
+      confirmationTextUrdu,
+      rawInput: text,
+      needsConfirmation: true
+    };
+  }
+  static async interpretCommandWithAI(rawText, products, customers, todaySalesAmount = 0, storeToken = "demo-al-rehman-session") {
+    const text = rawText.trim();
+    try {
+      const response = await fetch("/api/munshi-interpret", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-store-token": storeToken
+        },
+        body: JSON.stringify({ rawText: text })
+      });
+      if (!response.ok) {
+        return this.interpretCommand(text, products, customers, todaySalesAmount);
+      }
+      const payload = await response.json();
+      if (!payload?.ok || !payload?.data) {
+        return this.interpretCommand(text, products, customers, todaySalesAmount);
+      }
+      const data = payload.data;
+      const modelUsed = payload.modelUsed;
+      const toolCalls = payload.toolCalls || [];
+      if (data.intent === "SALES_QUERY") {
+        const answerEn = `Aaj ki total sale Rs. ${todaySalesAmount.toLocaleString("en-PK")} hai.`;
+        const answerUr = `\u0622\u062C \u06A9\u06CC \u06A9\u0644 \u0641\u0631\u0648\u062E\u062A ${todaySalesAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06C1\u06D2\u06D4`;
+        return {
+          id: `act-${Date.now()}`,
+          intent: "SALES_QUERY",
+          items: [],
+          paymentType: "CASH",
+          totalAmount: todaySalesAmount,
+          confirmationText: answerEn,
+          confirmationTextUrdu: answerUr,
+          queryAnswer: answerEn,
+          queryAnswerUrdu: answerUr,
+          rawInput: text,
+          needsConfirmation: false,
+          toolCalls,
+          modelUsed
+        };
+      }
+      const customerFromText = this.resolveCustomer(text, customers);
+      if (customerFromText.ambiguous) {
+        return this.buildClarification(
+          text,
+          "Ek se zyada gahak milte julte hain. Barah-e-karam sahi gahak chunein.",
+          "\u0627\u06CC\u06A9 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u06AF\u0627\u06C1\u06A9 \u0645\u0644\u062A\u06D2 \u062C\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0635\u062D\u06CC\u062D \u06AF\u0627\u06C1\u06A9 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA\u06D4",
+          customerFromText.ambiguous.map((c) => ({ id: c.id, label: `${c.nameRoman} (${c.nameUr})`, kind: "customer" })),
+          toolCalls,
+          modelUsed
+        );
+      }
+      let resolvedCustomer = customerFromText.match;
+      if (!resolvedCustomer && data.customerId) {
+        resolvedCustomer = customers.find((c) => c.id === data.customerId);
+      }
+      if (!resolvedCustomer && data.customerQuery) {
+        const custQ = this.resolveCustomer(data.customerQuery, customers);
+        if (custQ.ambiguous) {
+          return this.buildClarification(
+            text,
+            "Ek se zyada gahak milte julte hain. Barah-e-karam sahi gahak chunein.",
+            "\u0627\u06CC\u06A9 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u06AF\u0627\u06C1\u06A9 \u0645\u0644\u062A\u06D2 \u062C\u0644\u062A\u06D2 \u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0635\u062D\u06CC\u062D \u06AF\u0627\u06C1\u06A9 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA\u06D4",
+            custQ.ambiguous.map((c) => ({ id: c.id, label: `${c.nameRoman} (${c.nameUr})`, kind: "customer" })),
+            toolCalls,
+            modelUsed
+          );
+        }
+        resolvedCustomer = custQ.match;
+      }
+      if (data.intent === "CUSTOMER_LEDGER_QUERY") {
+        if (!resolvedCustomer) {
+          return this.interpretCommand(text, products, customers, todaySalesAmount);
+        }
+        const answerEn = `${resolvedCustomer.nameRoman} ke zimme kul udhaar Rs. ${resolvedCustomer.totalUdhaar.toLocaleString("en-PK")} hai.`;
+        const answerUr = `${resolvedCustomer.nameUr || resolvedCustomer.nameRoman} \u06A9\u06D2 \u0630\u0645\u06D2 \u06A9\u0644 \u0627\u062F\u06BE\u0627\u0631 ${resolvedCustomer.totalUdhaar.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06C1\u06D2\u06D4`;
+        return {
+          id: `act-${Date.now()}`,
+          intent: "CUSTOMER_LEDGER_QUERY",
+          customer: resolvedCustomer,
+          items: [],
+          paymentType: "UDHAAR",
+          totalAmount: resolvedCustomer.totalUdhaar,
+          confirmationText: answerEn,
+          confirmationTextUrdu: answerUr,
+          queryAnswer: answerEn,
+          queryAnswerUrdu: answerUr,
+          rawInput: text,
+          needsConfirmation: false,
+          toolCalls,
+          modelUsed
+        };
+      }
+      if (data.intent === "CUSTOMER_PAYMENT") {
+        if (!resolvedCustomer || !data.paymentAmount || data.paymentAmount <= 0) {
+          return this.interpretCommand(text, products, customers, todaySalesAmount);
+        }
+        const amt = Math.round(data.paymentAmount);
+        return {
+          id: `act-${Date.now()}`,
+          intent: "CUSTOMER_PAYMENT",
+          customer: resolvedCustomer,
+          items: [],
+          paymentType: "CASH",
+          totalAmount: amt,
+          confirmationText: `Kya ${resolvedCustomer.nameRoman} se Rs. ${amt.toLocaleString("en-PK")} wasooli darj kar doon?`,
+          confirmationTextUrdu: `\u06A9\u06CC\u0627 ${resolvedCustomer.nameUr || resolvedCustomer.nameRoman} \u0633\u06D2 ${amt.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u0648\u0635\u0648\u0644\u06CC \u062F\u0631\u062C \u06A9\u0631 \u062F\u0648\u06BA\u061F`,
+          rawInput: text,
+          needsConfirmation: true,
+          toolCalls,
+          modelUsed
+        };
+      }
+      const resolvedItems = [];
+      for (const aiItem of data.items || []) {
+        let prod = aiItem.productId ? products.find((p) => p.id === aiItem.productId) : void 0;
+        if (!prod && aiItem.productQuery) {
+          const res = this.resolveProduct(aiItem.productQuery, products);
+          if (res.ambiguous) {
+            return this.buildClarification(
+              text,
+              "Ek se zyada products milte julte hain. Barah-e-karam muntakhib karein:",
+              "\u0627\u06CC\u06A9 \u0633\u06D2 \u0632\u06CC\u0627\u062F\u06C1 \u0627\u0634\u06CC\u0627\u0621 \u0645\u0644\u062A\u06CC \u062C\u0644\u062A\u06CC \u06C1\u06CC\u06BA\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u0645\u0646\u062A\u062E\u0628 \u06A9\u0631\u06CC\u06BA:",
+              res.ambiguous.map((p) => ({ id: p.id, label: `${p.nameRoman} (${p.nameUr})`, kind: "product" })),
+              toolCalls,
+              modelUsed
+            );
+          }
+          prod = res.match;
+        }
+        if (!prod) {
+          return this.interpretCommand(text, products, customers, todaySalesAmount);
+        }
+        if (data.intent === "INVENTORY_QUERY") {
+          resolvedItems.push({
+            product: prod,
+            quantity: prod.stockQuantity,
+            unitPrice: prod.sellingPrice,
+            subtotal: 0
+          });
+          continue;
+        }
+        if (!aiItem.quantity || aiItem.quantity <= 0) {
+          return this.interpretCommand(text, products, customers, todaySalesAmount);
+        }
+        const norm = this.normalizeQuantityForProduct(prod, aiItem.quantity, aiItem.unit);
+        if (!norm.ok || !norm.normalizedQuantity) {
+          return this.buildClarification(
+            text,
+            norm.errorEn || "Unit conversion error",
+            norm.errorUr || "\u06CC\u0648\u0646\u0679 \u06A9\u06CC \u062A\u0628\u062F\u06CC\u0644\u06CC \u0645\u06CC\u06BA \u0645\u0633\u0626\u0644\u06C1",
+            void 0,
+            toolCalls,
+            modelUsed
+          );
+        }
+        resolvedItems.push({
+          product: prod,
+          quantity: norm.normalizedQuantity,
+          requestedQuantity: aiItem.quantity,
+          requestedUnit: norm.requestedUnit,
+          conversionNote: norm.conversionNote,
+          unitPrice: prod.sellingPrice,
+          subtotal: Math.round(norm.normalizedQuantity * prod.sellingPrice)
+        });
+      }
+      if (resolvedItems.length === 0) {
+        return this.interpretCommand(text, products, customers, todaySalesAmount);
+      }
+      if (data.intent === "INVENTORY_QUERY") {
+        const target = resolvedItems[0].product;
+        const invUnit = target.inventoryUnit || target.unit;
+        const answerEn = `${target.nameRoman} ka mojooda stock ${target.stockQuantity} ${invUnit} hai.`;
+        const answerUr = `${target.nameUr || target.nameRoman} \u06A9\u0627 \u0645\u0648\u062C\u0648\u062F\u06C1 \u0633\u0679\u0627\u06A9 ${target.stockQuantity} ${invUnit} \u06C1\u06D2\u06D4`;
+        return {
+          id: `act-${Date.now()}`,
+          intent: "INVENTORY_QUERY",
+          items: resolvedItems,
+          paymentType: "CASH",
+          totalAmount: 0,
+          confirmationText: answerEn,
+          confirmationTextUrdu: answerUr,
+          queryAnswer: answerEn,
+          queryAnswerUrdu: answerUr,
+          rawInput: text,
+          needsConfirmation: false,
+          toolCalls,
+          modelUsed
+        };
+      }
+      if (data.intent === "RESTOCK") {
+        const item = resolvedItems[0];
+        const invUnit = item.product.inventoryUnit || item.product.unit;
+        const convText = item.conversionNote ? ` (${item.conversionNote})` : "";
+        return {
+          id: `act-${Date.now()}`,
+          intent: "RESTOCK",
+          items: resolvedItems,
+          paymentType: "CASH",
+          totalAmount: 0,
+          confirmationText: `${item.product.nameRoman} ke stock mein ${item.quantity} ${invUnit}${convText} add kar doon?`,
+          confirmationTextUrdu: `\u06A9\u06CC\u0627 ${item.product.nameUr || item.product.nameRoman} \u06A9\u06D2 \u0627\u0633\u0679\u0627\u06A9 \u0645\u06CC\u06BA ${item.quantity} ${invUnit} \u0634\u0627\u0645\u0644 \u06A9\u0631 \u062F\u0648\u06BA\u061F`,
+          rawInput: text,
+          needsConfirmation: true,
+          toolCalls,
+          modelUsed
+        };
+      }
+      const isUdhaar = data.intent === "CREDIT_SALE" || data.paymentType === "UDHAAR";
+      if (isUdhaar && !resolvedCustomer) {
+        return this.buildClarification(
+          text,
+          "Udhaar ke liye gahak (customer) ka naam database mein nahi mila.",
+          "\u0627\u062F\u06BE\u0627\u0631 \u06A9\u06D2 \u0644\u06CC\u06D2 \u06AF\u0627\u06C1\u06A9 \u06A9\u0627 \u0646\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4",
+          customers.map((c) => ({ id: c.id, label: `${c.nameRoman} (${c.nameUr})`, kind: "customer" })),
+          toolCalls,
+          modelUsed
+        );
+      }
+      const paymentType = isUdhaar ? "UDHAAR" : "CASH";
+      const totalAmount = resolvedItems.reduce((acc, curr) => acc + curr.subtotal, 0);
+      let confirmationText = "";
+      let confirmationTextUrdu = "";
+      if (paymentType === "UDHAAR" && resolvedCustomer) {
+        confirmationText = `${resolvedCustomer.nameRoman} ke khatay mein Rs. ${totalAmount.toLocaleString("en-PK")} add kar doon?`;
+        confirmationTextUrdu = `\u06A9\u06CC\u0627 ${resolvedCustomer.nameUr || resolvedCustomer.nameRoman} \u06A9\u06D2 \u06A9\u06BE\u0627\u062A\u06D2 \u0645\u06CC\u06BA ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u062C\u0645\u0639 \u06A9\u0631 \u062F\u0648\u06BA\u061F`;
+      } else if (resolvedCustomer) {
+        confirmationText = `${resolvedCustomer.nameRoman} ki sale Rs. ${totalAmount.toLocaleString("en-PK")} (Cash) darj kar dein?`;
+        confirmationTextUrdu = `\u06A9\u06CC\u0627 ${resolvedCustomer.nameUr || resolvedCustomer.nameRoman} \u06A9\u06CC \u0646\u0642\u062F \u0641\u0631\u0648\u062E\u062A ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u062F\u0631\u062C \u06A9\u0631 \u062F\u06CC\u06BA\u061F`;
+      } else {
+        confirmationText = `Rs. ${totalAmount.toLocaleString("en-PK")} ki naqad sale confirm karein?`;
+        confirmationTextUrdu = `\u06A9\u06CC\u0627 ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06A9\u06CC \u0646\u0642\u062F \u0641\u0631\u0648\u062E\u062A \u062A\u0635\u062F\u06CC\u0642 \u06A9\u0631\u06CC\u06BA\u061F`;
+      }
+      return {
+        id: `act-${Date.now()}`,
+        intent: isUdhaar ? "CREDIT_SALE" : "SALE",
+        customer: resolvedCustomer,
+        items: resolvedItems,
+        paymentType,
+        totalAmount,
+        confirmationText,
+        confirmationTextUrdu,
+        rawInput: text,
+        needsConfirmation: true,
+        toolCalls,
+        modelUsed
+      };
+    } catch {
+      return this.interpretCommand(text, products, customers, todaySalesAmount);
+    }
+  }
+};
+
+// server/liveAgent.ts
 var LIVE_MODEL = "gemini-3.8-live";
 var LIVE_VOICE_NAME = "Orus";
 var TOKEN_RATE_WINDOW_MS = 5 * 60 * 1e3;
@@ -50794,6 +51686,21 @@ var TOKEN_MAX_PER_WINDOW = 15;
 var PENDING_ACTION_TTL_MS = 5 * 60 * 1e3;
 var CALL_DEDUP_TTL_MS = 10 * 60 * 1e3;
 var tokenRateMap = /* @__PURE__ */ new Map();
+var pendingLiveActions = /* @__PURE__ */ new Map();
+var processedCallCache = /* @__PURE__ */ new Map();
+function cleanupExpiredMaps() {
+  const now = Date.now();
+  for (const [id, item] of pendingLiveActions.entries()) {
+    if (now - item.createdAt > PENDING_ACTION_TTL_MS) {
+      pendingLiveActions.delete(id);
+    }
+  }
+  for (const [key, item] of processedCallCache.entries()) {
+    if (now - item.createdAt > CALL_DEDUP_TTL_MS) {
+      processedCallCache.delete(key);
+    }
+  }
+}
 function checkLiveTokenRateLimit(storeId) {
   const now = Date.now();
   const timestamps = (tokenRateMap.get(storeId) || []).filter((ts) => now - ts < TOKEN_RATE_WINDOW_MS);
@@ -50806,6 +51713,14 @@ function checkLiveTokenRateLimit(storeId) {
   timestamps.push(now);
   tokenRateMap.set(storeId, timestamps);
   return { allowed: true };
+}
+function clearPendingLiveAction(storeId, actionId) {
+  const pending = pendingLiveActions.get(actionId);
+  if (pending && pending.storeId === storeId) {
+    pendingLiveActions.delete(actionId);
+    return true;
+  }
+  return false;
 }
 function buildMunshiLiveSystemInstruction(storeName) {
   return [
@@ -51062,6 +51977,641 @@ async function createLiveEphemeralToken(apiKey, storeId, storeName) {
       newSessionExpiresAt: newSessionExpireTime
     }
   };
+}
+function resolveStoreCustomer(customers, customerId, customerName) {
+  if (customerId) {
+    const exact = customers.find((c) => c.id === customerId);
+    if (exact) return { match: exact };
+  }
+  if (!customerName || !customerName.trim()) {
+    return { notFound: true };
+  }
+  const res = AiMunshiService.resolveCustomer(customerName, customers);
+  if (res.ambiguous) return { ambiguous: res.ambiguous };
+  if (res.match) return { match: res.match };
+  const q = customerName.trim().toLowerCase();
+  const partial = customers.filter(
+    (c) => c.nameRoman.toLowerCase().includes(q) || c.nameEn.toLowerCase().includes(q) || c.nameUr && c.nameUr.includes(customerName.trim())
+  );
+  if (partial.length === 1) return { match: partial[0] };
+  if (partial.length > 1) return { ambiguous: partial };
+  return { notFound: true };
+}
+function resolveStoreProduct(products, productId, productName) {
+  if (productId) {
+    const exact = products.find((p) => p.id === productId);
+    if (exact) return { match: exact };
+  }
+  if (!productName || !productName.trim()) {
+    return { notFound: true };
+  }
+  return AiMunshiService.resolveProduct(productName, products);
+}
+var ALLOWED_LIVE_TOOLS = /* @__PURE__ */ new Set([
+  "get_inventory",
+  "get_low_stock_products",
+  "get_daily_sales",
+  "get_customer_ledger",
+  "update_khata",
+  "create_sale",
+  "update_inventory",
+  "record_customer_payment",
+  "verify_transaction",
+  "generate_supplier_order_draft"
+]);
+var MUTATING_TOOLS = /* @__PURE__ */ new Set([
+  "create_sale",
+  "update_inventory",
+  "record_customer_payment"
+]);
+async function executeLiveToolCall(storeId, payload) {
+  cleanupExpiredMaps();
+  const { toolName, callId, sessionId } = payload;
+  const args = payload.args && typeof payload.args === "object" ? payload.args : {};
+  if (!toolName || !ALLOWED_LIVE_TOOLS.has(toolName)) {
+    return {
+      status: 400,
+      ok: false,
+      lifecycle: "ERROR",
+      error: `Tool "${toolName}" is not supported.`,
+      toolResponse: { ok: false, error: `Unsupported tool: ${toolName}` }
+    };
+  }
+  const dedupKey = callId ? `${storeId}:${sessionId || "default"}:${callId}` : null;
+  if (dedupKey && processedCallCache.has(dedupKey)) {
+    return processedCallCache.get(dedupKey).result;
+  }
+  const cacheAndReturn = (res) => {
+    if (dedupKey) {
+      processedCallCache.set(dedupKey, { result: res, createdAt: Date.now() });
+    }
+    return res;
+  };
+  if (!MUTATING_TOOLS.has(toolName)) {
+    const toolRes = await runBusinessTool(storeId, toolName, args);
+    return cacheAndReturn({
+      status: toolRes.ok ? 200 : 400,
+      ok: toolRes.ok,
+      lifecycle: "READ_ONLY",
+      toolResponse: toolRes.ok ? { ok: true, ...toolRes.data || {} } : { ok: false, error: toolRes.error, ...toolRes.data || {} },
+      trace: toolRes.trace,
+      error: toolRes.error
+    });
+  }
+  const mode = String(args.confirmationMode || "PREVIEW").toUpperCase();
+  const pendingActionId = typeof args.pendingActionId === "string" ? args.pendingActionId.trim() : "";
+  if (mode === "CANCEL") {
+    if (pendingActionId) {
+      const removed = clearPendingLiveAction(storeId, pendingActionId);
+      return cacheAndReturn({
+        status: 200,
+        ok: true,
+        lifecycle: "CANCELLED",
+        pendingActionId,
+        toolResponse: {
+          ok: true,
+          status: "CANCELLED",
+          removed,
+          message: "Pending transaction cancelled. No database changes were made."
+        }
+      });
+    }
+    return cacheAndReturn({
+      status: 200,
+      ok: true,
+      lifecycle: "CANCELLED",
+      toolResponse: {
+        ok: true,
+        status: "CANCELLED",
+        message: "Transaction cancelled. No database changes were made."
+      }
+    });
+  }
+  if (mode === "CONFIRM") {
+    if (!pendingActionId) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: "Confirmation requires a valid pendingActionId from a prior PREVIEW.",
+        toolResponse: {
+          ok: false,
+          error: 'Cannot execute without prior PREVIEW and explicit shopkeeper confirmation. Call this tool with confirmationMode="PREVIEW" first.'
+        }
+      });
+    }
+    const staged = pendingLiveActions.get(pendingActionId);
+    if (!staged || staged.storeId !== storeId) {
+      const db2 = readDb();
+      const store2 = db2.stores[storeId];
+      if (store2 && store2.processedActionIds.includes(pendingActionId)) {
+        return cacheAndReturn({
+          status: 409,
+          ok: false,
+          lifecycle: "ERROR",
+          error: "This transaction was already confirmed and executed.",
+          toolResponse: {
+            ok: false,
+            alreadyExecuted: true,
+            error: "Yeh transaction pehle hi confirm aur darj ho chuka hai (duplicate prevented)."
+          }
+        });
+      }
+      return cacheAndReturn({
+        status: 404,
+        ok: false,
+        lifecycle: "ERROR",
+        error: "Pending transaction not found or expired. Please preview again.",
+        toolResponse: {
+          ok: false,
+          error: "Pending action expired or not found for this store. Run PREVIEW again before confirming."
+        }
+      });
+    }
+    if (staged.toolName !== toolName) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: `Pending action belongs to ${staged.toolName}, not ${toolName}.`,
+        toolResponse: {
+          ok: false,
+          error: `Mismatch: pendingActionId belongs to ${staged.toolName}.`
+        }
+      });
+    }
+    pendingLiveActions.delete(pendingActionId);
+    const execRes = await runBusinessTool(storeId, staged.toolName, {
+      ...staged.normalizedArgs,
+      actionId: staged.actionId
+    });
+    if (!execRes.ok) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: execRes.error || "Transaction execution failed.",
+        trace: execRes.trace,
+        toolResponse: {
+          ok: false,
+          status: "FAILED",
+          error: execRes.error || "Transaction failed on server."
+        }
+      });
+    }
+    let verifyRes;
+    if (staged.toolName === "create_sale" && execRes.data?.sale?.id) {
+      verifyRes = await runBusinessTool(storeId, "verify_transaction", {
+        referenceId: execRes.data.sale.id,
+        kind: "SALE"
+      });
+    } else if (staged.toolName === "update_inventory" && execRes.data?.movement?.id) {
+      verifyRes = await runBusinessTool(storeId, "verify_transaction", {
+        referenceId: execRes.data.movement.id,
+        kind: "RESTOCK"
+      });
+    } else if (staged.toolName === "record_customer_payment" && execRes.data?.payment?.id) {
+      verifyRes = await runBusinessTool(storeId, "verify_transaction", {
+        referenceId: execRes.data.payment.id,
+        kind: "PAYMENT"
+      });
+    }
+    const updatedDb = readDb();
+    const updatedStore = updatedDb.stores[storeId];
+    const publicState = updatedStore ? publicStoreState(updatedStore) : void 0;
+    const modelSummary = {
+      ok: true,
+      status: "EXECUTED_AND_VERIFIED",
+      verified: verifyRes ? verifyRes.ok : true,
+      verificationDetail: verifyRes?.data?.detail
+    };
+    if (staged.toolName === "create_sale" && execRes.data?.sale) {
+      modelSummary.invoiceNumber = execRes.data.sale.invoiceNumber;
+      modelSummary.summary = execRes.data.sale.summary;
+      modelSummary.totalAmount = execRes.data.sale.totalAmount;
+      modelSummary.paymentType = execRes.data.sale.paymentType;
+      modelSummary.todaySalesAmount = publicState?.todaySalesAmount;
+      if (execRes.data.sale.customerId && publicState) {
+        const c = publicState.customers.find((x2) => x2.id === execRes.data.sale.customerId);
+        if (c) modelSummary.customerNewUdhaar = c.totalUdhaar;
+      }
+    } else if (staged.toolName === "update_inventory" && execRes.data?.product) {
+      modelSummary.productName = execRes.data.product.nameRoman;
+      modelSummary.newStockQuantity = execRes.data.product.stockQuantity;
+      modelSummary.unit = execRes.data.product.inventoryUnit || execRes.data.product.unit;
+    } else if (staged.toolName === "record_customer_payment" && execRes.data?.customer) {
+      modelSummary.customerName = execRes.data.customer.nameRoman;
+      modelSummary.amountRecorded = execRes.data.payment?.amount;
+      modelSummary.remainingUdhaar = execRes.data.customer.totalUdhaar;
+    }
+    return cacheAndReturn({
+      status: 200,
+      ok: true,
+      lifecycle: "EXECUTED_AND_VERIFIED",
+      pendingActionId: staged.actionId,
+      state: publicState,
+      trace: execRes.trace,
+      toolResponse: modelSummary
+    });
+  }
+  const db = readDb();
+  const store = db.stores[storeId];
+  if (!store) {
+    return cacheAndReturn({
+      status: 404,
+      ok: false,
+      lifecycle: "ERROR",
+      error: "Store not found",
+      toolResponse: { ok: false, error: "Store not found" }
+    });
+  }
+  const actionId = `live-act-${Date.now()}-${crypto3.randomBytes(3).toString("hex")}`;
+  if (toolName === "create_sale") {
+    const paymentType = String(args.paymentType || "CASH").toUpperCase() === "UDHAAR" ? "UDHAAR" : "CASH";
+    const rawItems = Array.isArray(args.items) ? args.items : [];
+    if (rawItems.length === 0) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: "No items provided for sale.",
+        toolResponse: { ok: false, error: "Sale ke liye koi product nahi bataya gaya. Barah-e-karam product aur miqdar batayein." }
+      });
+    }
+    let resolvedCustomer;
+    const custInput2 = args.customerId || args.customerName || args.customerQuery || args.customer;
+    if (paymentType === "UDHAAR" || custInput2) {
+      const custRes2 = resolveStoreCustomer(store.customers, args.customerId, custInput2);
+      if (custRes2.ambiguous) {
+        return cacheAndReturn({
+          status: 400,
+          ok: false,
+          lifecycle: "ERROR",
+          error: "Multiple matching customers found.",
+          toolResponse: {
+            ok: false,
+            ambiguous: true,
+            matches: custRes2.ambiguous.map((c) => ({ id: c.id, nameRoman: c.nameRoman, nameUr: c.nameUr })),
+            error: "Ek se zyada gahak milte julte hain. Barah-e-karam wazeh naam puchein."
+          }
+        });
+      }
+      if (paymentType === "UDHAAR" && !custRes2.match) {
+        return cacheAndReturn({
+          status: 404,
+          ok: false,
+          lifecycle: "ERROR",
+          error: "Customer not found for udhaar sale.",
+          toolResponse: {
+            ok: false,
+            error: `Gahak "${custInput2 || ""}" store ke khata database mein nahi mila.`,
+            availableCustomers: store.customers.map((c) => c.nameRoman)
+          }
+        });
+      }
+      resolvedCustomer = custRes2.match;
+    }
+    const previewItems = [];
+    const normalizedItemsForDb = [];
+    for (const rawItem of rawItems) {
+      const prodInput = rawItem.productId || rawItem.productName || rawItem.productQuery || rawItem.product;
+      const prodRes = resolveStoreProduct(store.products, rawItem.productId, prodInput);
+      if (prodRes.ambiguous) {
+        return cacheAndReturn({
+          status: 400,
+          ok: false,
+          lifecycle: "ERROR",
+          error: "Multiple matching products found.",
+          toolResponse: {
+            ok: false,
+            ambiguous: true,
+            matches: prodRes.ambiguous.map((p) => ({ id: p.id, nameRoman: p.nameRoman, nameUr: p.nameUr })),
+            error: "Ek se zyada products milte julte hain. Barah-e-karam wazeh product puchein."
+          }
+        });
+      }
+      if (!prodRes.match) {
+        return cacheAndReturn({
+          status: 404,
+          ok: false,
+          lifecycle: "ERROR",
+          error: `Product "${rawItem.productName || rawItem.productId || ""}" not found.`,
+          toolResponse: {
+            ok: false,
+            error: `Product "${rawItem.productName || ""}" dukan ke database mein nahi mila. Kisi aur product se replace na karein.`,
+            availableProducts: store.products.map((p) => p.nameRoman)
+          }
+        });
+      }
+      const qty = Number(rawItem.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return cacheAndReturn({
+          status: 400,
+          ok: false,
+          lifecycle: "ERROR",
+          error: "Invalid quantity.",
+          toolResponse: { ok: false, error: `${prodRes.match.nameRoman} ki sahih miqdar batayein.` }
+        });
+      }
+      const norm = AiMunshiService.normalizeQuantityForProduct(prodRes.match, qty, rawItem.unit);
+      if (!norm.ok || !norm.normalizedQuantity) {
+        return cacheAndReturn({
+          status: 400,
+          ok: false,
+          lifecycle: "ERROR",
+          error: norm.errorEn || "Unit conversion error.",
+          toolResponse: { ok: false, error: norm.errorEn, errorUrdu: norm.errorUr }
+        });
+      }
+      if (prodRes.match.stockQuantity < norm.normalizedQuantity) {
+        return cacheAndReturn({
+          status: 400,
+          ok: false,
+          lifecycle: "ERROR",
+          error: `Insufficient stock for ${prodRes.match.nameRoman}.`,
+          toolResponse: {
+            ok: false,
+            error: `Stock kam hai! ${prodRes.match.nameRoman} sirf ${prodRes.match.stockQuantity} ${prodRes.match.inventoryUnit || prodRes.match.unit} mojood hai, jabke ${norm.normalizedQuantity} darkar hai.`
+          }
+        });
+      }
+      previewItems.push({
+        product: prodRes.match,
+        quantity: norm.normalizedQuantity,
+        requestedQuantity: qty,
+        requestedUnit: norm.requestedUnit,
+        conversionNote: norm.conversionNote,
+        unitPrice: prodRes.match.sellingPrice,
+        subtotal: Math.round(norm.normalizedQuantity * prodRes.match.sellingPrice)
+      });
+      normalizedItemsForDb.push({
+        productId: prodRes.match.id,
+        quantity: norm.normalizedQuantity
+      });
+    }
+    const totalAmount = previewItems.reduce((sum, i2) => sum + i2.subtotal, 0);
+    if (paymentType === "UDHAAR" && resolvedCustomer) {
+      const projected = resolvedCustomer.totalUdhaar + totalAmount;
+      if (resolvedCustomer.creditLimit > 0 && projected > resolvedCustomer.creditLimit) {
+        return cacheAndReturn({
+          status: 400,
+          ok: false,
+          lifecycle: "ERROR",
+          error: "Customer credit limit exceeded.",
+          toolResponse: {
+            ok: false,
+            error: `${resolvedCustomer.nameRoman} ki udhaar had Rs. ${resolvedCustomer.creditLimit} hai, aur is sale ke baad udhaar Rs. ${projected} ho jayega.`
+          }
+        });
+      }
+    }
+    const itemsDesc = previewItems.map((i2) => `${i2.quantity} ${i2.product.inventoryUnit || i2.product.unit} ${i2.product.nameRoman}`).join(", ");
+    const confirmEn2 = paymentType === "UDHAAR" && resolvedCustomer ? `${resolvedCustomer.nameRoman} ko ${itemsDesc} udhaar dena hai. Kul Rs. ${totalAmount.toLocaleString("en-PK")} ban rahe hain. Kya main confirm kar doon?` : `${itemsDesc} ki cash sale Rs. ${totalAmount.toLocaleString("en-PK")} darj kar doon?`;
+    const confirmUr2 = paymentType === "UDHAAR" && resolvedCustomer ? `${resolvedCustomer.nameUr || resolvedCustomer.nameRoman} \u06A9\u06D2 \u06A9\u06BE\u0627\u062A\u06D2 \u0645\u06CC\u06BA ${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u0627\u062F\u06BE\u0627\u0631 \u062F\u0631\u062C \u06A9\u0631 \u062F\u0648\u06BA\u061F` : `${totalAmount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u06A9\u06CC \u0646\u0642\u062F \u0641\u0631\u0648\u062E\u062A \u062A\u0635\u062F\u06CC\u0642 \u06A9\u0631\u06CC\u06BA\u061F`;
+    const preview2 = {
+      id: actionId,
+      intent: paymentType === "UDHAAR" ? "CREDIT_SALE" : "SALE",
+      customer: resolvedCustomer,
+      items: previewItems,
+      paymentType,
+      totalAmount,
+      confirmationText: confirmEn2,
+      confirmationTextUrdu: confirmUr2,
+      rawInput: `Live Voice: ${itemsDesc} (${paymentType}${resolvedCustomer ? ` - ${resolvedCustomer.nameRoman}` : ""})`,
+      needsConfirmation: true,
+      modelUsed: LIVE_MODEL
+    };
+    pendingLiveActions.set(actionId, {
+      actionId,
+      storeId,
+      toolName: "create_sale",
+      normalizedArgs: {
+        customerId: resolvedCustomer?.id,
+        paymentType,
+        items: normalizedItemsForDb
+      },
+      preview: preview2,
+      createdAt: Date.now()
+    });
+    return cacheAndReturn({
+      status: 200,
+      ok: true,
+      lifecycle: "CONFIRMATION_REQUIRED",
+      pendingActionId: actionId,
+      preview: preview2,
+      toolResponse: {
+        ok: true,
+        status: "CONFIRMATION_REQUIRED",
+        pendingActionId: actionId,
+        customerName: resolvedCustomer?.nameRoman,
+        paymentType,
+        items: previewItems.map((i2) => ({
+          productName: i2.product.nameRoman,
+          quantity: i2.quantity,
+          unit: i2.product.inventoryUnit || i2.product.unit,
+          unitPrice: i2.unitPrice,
+          subtotal: i2.subtotal,
+          conversionNote: i2.conversionNote
+        })),
+        totalAmount,
+        confirmationPrompt: confirmEn2,
+        instruction: 'Speak the exact total and details in polite Urdu and ask the shopkeeper to confirm. Do NOT say it is saved yet. Only call create_sale with confirmationMode="CONFIRM" and this pendingActionId after the shopkeeper says yes.'
+      }
+    });
+  }
+  if (toolName === "update_inventory") {
+    const prodInput = args.productId || args.productName || args.productQuery || args.product;
+    const prodRes = resolveStoreProduct(store.products, args.productId, prodInput);
+    if (prodRes.ambiguous) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: "Ambiguous product.",
+        toolResponse: {
+          ok: false,
+          ambiguous: true,
+          matches: prodRes.ambiguous.map((p) => ({ id: p.id, nameRoman: p.nameRoman, nameUr: p.nameUr })),
+          error: "Ek se zyada products milte julte hain. Barah-e-karam wazeh product batayein."
+        }
+      });
+    }
+    if (!prodRes.match) {
+      return cacheAndReturn({
+        status: 404,
+        ok: false,
+        lifecycle: "ERROR",
+        error: "Product not found.",
+        toolResponse: {
+          ok: false,
+          error: `Product "${prodInput || ""}" store mein nahi mila.`,
+          availableProducts: store.products.map((p) => p.nameRoman)
+        }
+      });
+    }
+    const qty = Number(args.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: "Invalid restock quantity.",
+        toolResponse: { ok: false, error: "Restock ke liye sahih miqdar batayein." }
+      });
+    }
+    const norm = AiMunshiService.normalizeQuantityForProduct(prodRes.match, qty, args.unit);
+    if (!norm.ok || !norm.normalizedQuantity) {
+      return cacheAndReturn({
+        status: 400,
+        ok: false,
+        lifecycle: "ERROR",
+        error: norm.errorEn || "Unit conversion error.",
+        toolResponse: { ok: false, error: norm.errorEn, errorUrdu: norm.errorUr }
+      });
+    }
+    const invUnit = prodRes.match.inventoryUnit || prodRes.match.unit;
+    const convText = norm.conversionNote ? ` (${norm.conversionNote})` : "";
+    const confirmEn2 = `${prodRes.match.nameRoman} ke stock mein ${norm.normalizedQuantity} ${invUnit}${convText} add kar doon?`;
+    const confirmUr2 = `\u06A9\u06CC\u0627 ${prodRes.match.nameUr || prodRes.match.nameRoman} \u06A9\u06D2 \u0627\u0633\u0679\u0627\u06A9 \u0645\u06CC\u06BA ${norm.normalizedQuantity} ${invUnit} \u0634\u0627\u0645\u0644 \u06A9\u0631 \u062F\u0648\u06BA\u061F`;
+    const preview2 = {
+      id: actionId,
+      intent: "RESTOCK",
+      items: [
+        {
+          product: prodRes.match,
+          quantity: norm.normalizedQuantity,
+          requestedQuantity: qty,
+          requestedUnit: norm.requestedUnit,
+          conversionNote: norm.conversionNote,
+          unitPrice: prodRes.match.costPrice,
+          subtotal: 0
+        }
+      ],
+      paymentType: "CASH",
+      totalAmount: 0,
+      confirmationText: confirmEn2,
+      confirmationTextUrdu: confirmUr2,
+      rawInput: `Live Voice: Restock ${qty} ${args.unit || invUnit} ${prodRes.match.nameRoman}`,
+      needsConfirmation: true,
+      modelUsed: LIVE_MODEL
+    };
+    pendingLiveActions.set(actionId, {
+      actionId,
+      storeId,
+      toolName: "update_inventory",
+      normalizedArgs: {
+        productId: prodRes.match.id,
+        quantity: norm.normalizedQuantity,
+        unit: invUnit
+      },
+      preview: preview2,
+      createdAt: Date.now()
+    });
+    return cacheAndReturn({
+      status: 200,
+      ok: true,
+      lifecycle: "CONFIRMATION_REQUIRED",
+      pendingActionId: actionId,
+      preview: preview2,
+      toolResponse: {
+        ok: true,
+        status: "CONFIRMATION_REQUIRED",
+        pendingActionId: actionId,
+        productName: prodRes.match.nameRoman,
+        currentStock: prodRes.match.stockQuantity,
+        addingQuantity: norm.normalizedQuantity,
+        unit: invUnit,
+        projectedStock: prodRes.match.stockQuantity + norm.normalizedQuantity,
+        conversionNote: norm.conversionNote,
+        confirmationPrompt: confirmEn2,
+        instruction: 'Speak the restock quantity (including any packet conversion) and ask for confirmation before calling update_inventory with confirmationMode="CONFIRM".'
+      }
+    });
+  }
+  const custInput = args.customerId || args.customerName || args.customerQuery || args.customer;
+  const custRes = resolveStoreCustomer(store.customers, args.customerId, custInput);
+  if (custRes.ambiguous) {
+    return cacheAndReturn({
+      status: 400,
+      ok: false,
+      lifecycle: "ERROR",
+      error: "Ambiguous customer.",
+      toolResponse: {
+        ok: false,
+        ambiguous: true,
+        matches: custRes.ambiguous.map((c) => ({ id: c.id, nameRoman: c.nameRoman, nameUr: c.nameUr })),
+        error: "Ek se zyada gahak milte julte hain. Barah-e-karam wazeh naam puchein."
+      }
+    });
+  }
+  if (!custRes.match) {
+    return cacheAndReturn({
+      status: 404,
+      ok: false,
+      lifecycle: "ERROR",
+      error: "Customer not found.",
+      toolResponse: {
+        ok: false,
+        error: `Gahak "${custInput || ""}" khata database mein nahi mila.`,
+        availableCustomers: store.customers.map((c) => c.nameRoman)
+      }
+    });
+  }
+  const amount = Math.round(Number(args.amount));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return cacheAndReturn({
+      status: 400,
+      ok: false,
+      lifecycle: "ERROR",
+      error: "Invalid payment amount.",
+      toolResponse: { ok: false, error: "Wasooli ki sahih raqam batayein." }
+    });
+  }
+  const remainingAfter = Math.max(0, custRes.match.totalUdhaar - amount);
+  const confirmEn = `Kya ${custRes.match.nameRoman} se Rs. ${amount.toLocaleString("en-PK")} wasooli darj kar doon? Baaqi udhaar Rs. ${remainingAfter.toLocaleString("en-PK")} reh jayega.`;
+  const confirmUr = `\u06A9\u06CC\u0627 ${custRes.match.nameUr || custRes.match.nameRoman} \u0633\u06D2 ${amount.toLocaleString("en-PK")} \u0631\u0648\u067E\u06D2 \u0648\u0635\u0648\u0644\u06CC \u062F\u0631\u062C \u06A9\u0631 \u062F\u0648\u06BA\u061F`;
+  const preview = {
+    id: actionId,
+    intent: "CUSTOMER_PAYMENT",
+    customer: custRes.match,
+    items: [],
+    paymentType: "CASH",
+    totalAmount: amount,
+    confirmationText: confirmEn,
+    confirmationTextUrdu: confirmUr,
+    rawInput: `Live Voice: ${custRes.match.nameRoman} ne Rs. ${amount} wasooli di`,
+    needsConfirmation: true,
+    modelUsed: LIVE_MODEL
+  };
+  pendingLiveActions.set(actionId, {
+    actionId,
+    storeId,
+    toolName: "record_customer_payment",
+    normalizedArgs: {
+      customerId: custRes.match.id,
+      amount
+    },
+    preview,
+    createdAt: Date.now()
+  });
+  return cacheAndReturn({
+    status: 200,
+    ok: true,
+    lifecycle: "CONFIRMATION_REQUIRED",
+    pendingActionId: actionId,
+    preview,
+    toolResponse: {
+      ok: true,
+      status: "CONFIRMATION_REQUIRED",
+      pendingActionId: actionId,
+      customerName: custRes.match.nameRoman,
+      currentUdhaar: custRes.match.totalUdhaar,
+      paymentAmount: amount,
+      projectedRemainingUdhaar: remainingAfter,
+      confirmationPrompt: confirmEn,
+      instruction: 'Tell the shopkeeper the customer name, amount, and projected remaining udhaar, and ask for confirmation before calling record_customer_payment with confirmationMode="CONFIRM".'
+    }
+  });
 }
 
 // server/firebaseAdmin.ts
@@ -51449,7 +52999,7 @@ Rules:
       });
     }
   });
-  middlewares.use("/api/live-token", async (req, res, next) => {
+  const handleLiveToken = async (req, res, next) => {
     if (req.method !== "POST") return next();
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -51459,18 +53009,171 @@ Rules:
       return;
     }
     try {
-      const tokenData = await createLiveEphemeralToken(effectiveKey, auth.storeId);
-      sendJson(res, 200, { ok: true, ...tokenData });
+      const tokenData = await createLiveEphemeralToken(effectiveKey, auth.storeId, auth.storeName);
+      sendJson(res, tokenData.status, tokenData.body);
     } catch (err) {
       sendJson(res, 500, { ok: false, error: err?.message || "Failed to create ephemeral token." });
     }
-  });
+  };
+  middlewares.use("/api/live/token", handleLiveToken);
+  middlewares.use("/api/live-token", handleLiveToken);
   middlewares.use("/api/state", async (req, res, next) => {
     if (req.method !== "GET") return next();
     const auth = await requireAuth(req, res);
     if (!auth) return;
-    const state = getPublicState(auth.storeId);
+    const state = await getPublicState(auth.storeId);
     sendJson(res, 200, { ok: true, storeId: auth.storeId, state });
+  });
+  middlewares.use("/api/live/tool", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await executeLiveToolCall(auth.storeId, body);
+      sendJson(res, result.status, result);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Live tool execution failed." });
+    }
+  });
+  middlewares.use("/api/live/cancel", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const removed = body.actionId ? clearPendingLiveAction(auth.storeId, body.actionId) : false;
+      sendJson(res, 200, { ok: true, removed });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Could not cancel live action." });
+    }
+  });
+  middlewares.use("/api/sales", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await executeSaleOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Sale execution failed." });
+    }
+  });
+  middlewares.use("/api/payments", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await recordPaymentOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Payment execution failed." });
+    }
+  });
+  middlewares.use("/api/restock", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await restockProductOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Restock failed." });
+    }
+  });
+  middlewares.use("/api/reset", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const result = await resetDbOnServer(auth.storeId);
+    sendJson(res, result.status, result.body);
+  });
+  middlewares.use("/api/customers", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await addCustomerOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Could not add customer." });
+    }
+  });
+  middlewares.use("/api/products", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await addProductOnServer(auth.storeId, body);
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Could not add product." });
+    }
+  });
+  middlewares.use("/api/store", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await updateStoreNameOnServer(auth.storeId, body.storeName || "");
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Could not update store name." });
+    }
+  });
+  middlewares.use("/api/tools/reorder-draft", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const result = await runBusinessTool(auth.storeId, "generate_supplier_order_draft", body);
+      sendJson(res, result.ok ? 200 : 400, result);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Could not generate reorder draft." });
+    }
+  });
+  middlewares.use("/api/tools/approve-order", async (req, res, next) => {
+    if (req.method !== "POST") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    try {
+      const body = await readJsonBody(req);
+      const suppliedDraft = body.draft || body;
+      const result = await saveSupplierOrderDraft(auth.storeId, {
+        ...suppliedDraft,
+        supplierName: body.supplierName || suppliedDraft.supplierName || "",
+        supplierPhone: body.supplierPhone || suppliedDraft.supplierPhone || ""
+      });
+      sendJson(res, result.status, result.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "Could not approve supplier order." });
+    }
+  });
+  middlewares.use("/api/events", async (req, res, next) => {
+    if (req.method !== "GET") return next();
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    res.write(": connected\n\n");
+    const unsubscribe = subscribeExecutionEvents((storeId, event) => {
+      if (storeId === auth.storeId && !res.writableEnded) {
+        res.write(`data: ${JSON.stringify(event)}
+
+`);
+      }
+    });
+    res.on("close", unsubscribe);
   });
 }
 async function handleMunshiApiRequest(req, res, apiKey = process.env.GEMINI_API_KEY) {
