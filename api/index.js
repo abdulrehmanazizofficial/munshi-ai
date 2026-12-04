@@ -50444,7 +50444,7 @@ async function resetDbOnServer(storeId) {
     const db = readDb();
     const existing = db.stores[storeId];
     if (!existing) return { status: 404, body: { ok: false, error: "Store not found" } };
-    const fresh = createStoreSeed(storeId, existing.storeName, storeId === "store-al-rehman" ? "1234" : "5678");
+    const fresh = storeId === "store-al-rehman" ? createStoreSeed(storeId, existing.storeName, "1234") : createEmptyStore(storeId, existing.storeName, "5678");
     db.stores[storeId] = fresh;
     writeDb(db);
     return {

@@ -86,7 +86,6 @@ export const App: React.FC = () => {
   const [activityEvents, setActivityEvents] = useState<ExecutionEvent[]>([]);
   const activeActionIdRef = useRef<string>('');
 
-  const BASELINE_TODAY_SALES = 24850;
   const INITIAL_SALE_IDS = useRef(new Set(INITIAL_SALES.map(s => s.id))).current;
 
   const computeTodaySalesFromList = (salesList: Sale[]): number => {
@@ -100,7 +99,7 @@ export const App: React.FC = () => {
         return new Date(ts).toDateString() === todayD;
       })
       .reduce((sum, s) => sum + (s.totalAmount || 0), 0);
-    return BASELINE_TODAY_SALES + additionalToday;
+    return (activeStoreId === 'store-al-rehman' ? 24850 : 0) + additionalToday;
   };
 
   const [firebaseAuthed, setFirebaseAuthed] = useState<boolean>(() => Boolean(auth.currentUser));
@@ -271,32 +270,8 @@ export const App: React.FC = () => {
     };
   }, [storeToken]);
 
-  // Active Interpreted Action (Matching the mockup's initial preview)
-  const [currentAction, setCurrentAction] = useState<InterpretedAction | null>(() => {
-    const ahmed = INITIAL_CUSTOMERS.find(c => c.id === 'cust-ahmed') || INITIAL_CUSTOMERS[0];
-    const cheeni = INITIAL_PRODUCTS.find(p => p.id === 'prod-cheeni') || INITIAL_PRODUCTS[0];
-    const initialId = `initial-action-${Date.now()}`;
-    activeActionIdRef.current = initialId;
-    return {
-      id: initialId,
-      intent: 'CREDIT_SALE',
-      customer: ahmed,
-      items: [
-        {
-          product: cheeni,
-          quantity: 2,
-          unitPrice: 150,
-          subtotal: 300
-        }
-      ],
-      paymentType: 'UDHAAR',
-      totalAmount: 300,
-      confirmationText: 'Ahmed ke khatay mein Rs. 300 add kar doon?',
-      confirmationTextUrdu: 'کیا احمد کے کھاتے میں 300 روپے جمع کر دوں؟',
-      rawInput: 'Ahmed ko 2 kilo cheeni de do, udhaar mein likh do.',
-      needsConfirmation: true
-    };
-  });
+  // A store starts with no pending financial action; actions only come from the merchant.
+  const [currentAction, setCurrentAction] = useState<InterpretedAction | null>(null);
 
   // Action status states
   const [isExecuting, setIsExecuting] = useState(false);
@@ -960,6 +935,12 @@ export const App: React.FC = () => {
       }
     } catch {
       // ignore
+    }
+    if (activeStoreId !== 'store-al-rehman') {
+      setCurrentAction(null);
+      setActivityEvents([]);
+      setActiveTab('home');
+      return;
     }
     const ahmed = INITIAL_CUSTOMERS.find(c => c.id === 'cust-ahmed') || INITIAL_CUSTOMERS[0];
     const cheeni = INITIAL_PRODUCTS.find(p => p.id === 'prod-cheeni') || INITIAL_PRODUCTS[0];

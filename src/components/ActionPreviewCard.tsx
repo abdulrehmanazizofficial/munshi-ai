@@ -31,10 +31,19 @@ export const ActionPreviewCard: React.FC<ActionPreviewCardProps> = ({
   const [showSteps, setShowSteps] = useState(false);
   const [showAgentTrace, setShowAgentTrace] = useState(false);
 
-  const userText = action?.rawInput || 'Ahmed ko 2 kilo cheeni de do, udhaar mein likh do.';
+  if (!action && !executionError && !successMessage) {
+    return (
+      <div className="rounded-2xl border border-[#1a3a2a] bg-[#111f18] p-5 text-center shadow-lg">
+        <p className="font-bold text-white">Ready for your first transaction</p>
+        <p className="mt-1 text-sm text-gray-400">Type a command above, for example: “2 kilo cheeni cash mein de do”.</p>
+      </div>
+    );
+  }
+
+  const userText = action?.rawInput || 'No pending command';
   const munshiText = isUrdu
-    ? (action?.confirmationTextUrdu || 'کیا احمد کے کھاتے میں 300 روپے جمع کر دوں؟')
-    : (action?.confirmationText || 'Ahmed ke khatay mein Rs. 300 add kar doon?');
+    ? (action?.confirmationTextUrdu || 'کوئی کارروائی زیرِ التوا نہیں ہے')
+    : (action?.confirmationText || 'No action is pending.');
 
   const showActionButtons = !action || action.needsConfirmation !== false;
 
