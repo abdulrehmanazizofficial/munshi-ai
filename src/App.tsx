@@ -1289,6 +1289,7 @@ export const App: React.FC = () => {
         {activeTab === 'settings' && (
           <SettingsView
             storeName={storeName}
+            storeId={activeStoreId}
             onUpdateStoreName={async name => {
               try {
                 const res = await fetch('/api/store', {

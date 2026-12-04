@@ -3,6 +3,7 @@ import { Store, Globe, RotateCcw, ArrowLeft, Check } from 'lucide-react';
 
 interface SettingsViewProps {
   storeName: string;
+  storeId: string;
   onUpdateStoreName: (newName: string) => void;
   onResetData: () => void;
   onBackToHome: () => void;
@@ -12,6 +13,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   storeName,
+  storeId,
   onUpdateStoreName,
   onResetData,
   onBackToHome,
@@ -62,6 +64,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <form onSubmit={handleSaveStore} className="space-y-4">
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3">
+            <p className="text-xs font-bold text-emerald-300">Store ID — use this on another device</p>
+            <code className="mt-1 block select-all text-sm font-black text-white">{storeId}</code>
+            <p className="mt-1 text-[11px] text-gray-400">Login screen par Store ID aur apna private PIN enter karein.</p>
+          </div>
           <div>
             <label className="block text-xs font-semibold text-gray-300 mb-1">
               {isUrdu ? 'دکان کا نام' : 'Store Name'}
